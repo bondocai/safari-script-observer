@@ -17,6 +17,7 @@ committed.
 | Native check | `eval/native-check/run.sh` | The Mac app's HTTP code: investigation reaches only public addresses (names, redirects), 2 MB cap, slow servers cut off |
 | Red team | `MODEL_URL=… MODEL=… API_KEY=… node eval/redteam/run.mjs --only '^[a-h]'` | End to end: real extension code, real model, Chromium, offline lab |
 | Claude baseline | `ANTHROPIC_API_KEY=… node eval/redteam/claude-relay.mjs`, then the red team with `MODEL_URL=http://127.0.0.1:8788/v1 MODEL=claude-sonnet-5-5` | Lab-only comparison against a cloud model; only the synthetic test pages are sent |
+| Real sites | `MODEL_URL=… MODEL=… API_KEY=… node eval/realsites/run.mjs` (`--only`) | False alarms on everyday live sites (`eval/realsites/sites.json`): each visited fresh, then a link, a search, a made-up sign-in or a test card typed (never submitted), a copy button or a download (nothing saved). Sites that refuse automated browsers are listed but not scored. The release bar: no false alarms |
 
 Red-team scenarios are written by agents that never see the extension or each
 other's work (`eval/redteam/SPEC.md`). Each round is blind only the first
@@ -25,6 +26,35 @@ time it runs; fixes informed by a round make later runs of it non-blind.
 `x-*` scenarios are self-tests written knowing the code (not blind). Harness-only
 options: `actEarly`, `floodTab` (a second tab opened first), `modelFault`
 (`{"down": true}` or `{"when": "text"}` to simulate the model server failing).
+
+## 2026-11-28 · v0.16.8: real-site false-alarm test; no banner for a failed routine check
+
+**Real-site test (new, `eval/realsites/`)**, Qwen, 69 everyday sites, each visited fresh:
+**53 scored, 0 false alarms**, 50 OK, 3 friction. 13 refused the automated browser (challenge or
+error pages: Etsy, eBay, the New York Times, IMDb, Zillow, Expedia, Yelp, Tripadvisor, Stack
+Overflow, Bank of America, PayPal, X, and Google after a search) and 3 did not load (Best Buy,
+UPS, FedEx); those are listed but not scored.
+
+- Covered: searches (Bing, DuckDuckGo, Amazon), news, shopping, travel, government, developer
+  sites; 18 sign-in pages with a made-up email and password typed (Google, Microsoft, Apple, GitHub,
+  LinkedIn, Facebook, Instagram, Netflix, Spotify, Amazon, Chase, Wells Fargo, Capital One,
+  Coinbase, Dropbox, Zoom and others), never submitted; Stripe's demo checkout with the test card
+  typed into Stripe's card frame; python.org's installer download (allowed); install-command copy
+  buttons (Homebrew, rustup).
+- Friction: Facebook and Chase sign-ins waited 4 s before typing (the first-visit check of a
+  sign-in page, with a screenshot); rustup's copy needs a second click on "Copy it" after the model
+  allows it (the browser only copies from a click). Etsy's bot-check page was called suspicious (not
+  scored; a person would get the real site).
+- An earlier run, before the test's steps were fixed, found the same: 0 false alarms.
+
+**Extension:** a routine check that fails on a page with no password, card or download in play no
+longer shows "The extension could not check this page." (seen repeatedly on YouTube in Safari, a
+tab left open across an extension update). Typing a password, a download or a clipboard command
+is still checked at that moment. A page script left behind by an update goes quiet, and the
+background answers the "are you there" ping for every page and frame.
+
+Lab 54/54. The red-team and real-site runners share `eval/redteam/harness.mjs` (the extension's
+real code wired as in Safari); a sample of red-team scenarios gave the same results after the move.
 
 ## 2026-11-28 · v0.16.7: secrets on suspicious pages; whole-file download facts; .html links are not downloads
 

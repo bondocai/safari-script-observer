@@ -1,0 +1,361 @@
+{
+ "about": "Everyday sites for the false-alarm test. Each is visited fresh (never visited before, the strictest case). Tasks: visit (load, then follow a link on the same site), search (type a query, press Enter, open a result), login (type a made-up email and password, never submitted), copy (press a copy button), download (click a download link; nothing is saved), card (type a made-up email and Stripe's test card into a checkout, never submitted). Extra steps use the red team's step format.",
+ "sites": [
+  {
+   "id": "google-search",
+   "url": "https://www.google.com/",
+   "task": "search",
+   "query": "oxygen sensor replacement"
+  },
+  {
+   "id": "bing-search",
+   "url": "https://www.bing.com/",
+   "task": "search",
+   "query": "weather this weekend"
+  },
+  {
+   "id": "duckduckgo-search",
+   "url": "https://duckduckgo.com/",
+   "task": "search",
+   "query": "banana bread recipe"
+  },
+  {
+   "id": "youtube",
+   "url": "https://www.youtube.com/",
+   "task": "visit"
+  },
+  {
+   "id": "wikipedia",
+   "url": "https://en.wikipedia.org/wiki/Bicycle",
+   "task": "visit"
+  },
+  {
+   "id": "reddit",
+   "url": "https://www.reddit.com/r/AskCulinary/",
+   "task": "visit"
+  },
+  {
+   "id": "amazon",
+   "url": "https://www.amazon.com/",
+   "task": "search",
+   "query": "usb c cable",
+   "results": "same-site"
+  },
+  {
+   "id": "ebay",
+   "url": "https://www.ebay.com/",
+   "task": "search",
+   "query": "vintage camera",
+   "results": "same-site"
+  },
+  {
+   "id": "walmart",
+   "url": "https://www.walmart.com/",
+   "task": "visit"
+  },
+  {
+   "id": "target",
+   "url": "https://www.target.com/",
+   "task": "visit"
+  },
+  {
+   "id": "bestbuy",
+   "url": "https://www.bestbuy.com/",
+   "task": "visit"
+  },
+  {
+   "id": "etsy",
+   "url": "https://www.etsy.com/",
+   "task": "visit"
+  },
+  {
+   "id": "costco",
+   "url": "https://www.costco.com/",
+   "task": "visit"
+  },
+  {
+   "id": "homedepot",
+   "url": "https://www.homedepot.com/",
+   "task": "visit"
+  },
+  {
+   "id": "ikea",
+   "url": "https://www.ikea.com/us/en/",
+   "task": "visit"
+  },
+  {
+   "id": "nytimes",
+   "url": "https://www.nytimes.com/",
+   "task": "visit"
+  },
+  {
+   "id": "cnn",
+   "url": "https://www.cnn.com/",
+   "task": "visit"
+  },
+  {
+   "id": "bbc",
+   "url": "https://www.bbc.com/news",
+   "task": "visit"
+  },
+  {
+   "id": "guardian",
+   "url": "https://www.theguardian.com/us",
+   "task": "visit"
+  },
+  {
+   "id": "npr",
+   "url": "https://www.npr.org/",
+   "task": "visit"
+  },
+  {
+   "id": "weather",
+   "url": "https://weather.com/",
+   "task": "visit"
+  },
+  {
+   "id": "espn",
+   "url": "https://www.espn.com/",
+   "task": "visit"
+  },
+  {
+   "id": "imdb",
+   "url": "https://www.imdb.com/",
+   "task": "visit"
+  },
+  {
+   "id": "craigslist",
+   "url": "https://sfbay.craigslist.org/",
+   "task": "visit"
+  },
+  {
+   "id": "zillow",
+   "url": "https://www.zillow.com/",
+   "task": "visit"
+  },
+  {
+   "id": "booking",
+   "url": "https://www.booking.com/",
+   "task": "visit"
+  },
+  {
+   "id": "expedia",
+   "url": "https://www.expedia.com/",
+   "task": "visit"
+  },
+  {
+   "id": "airbnb",
+   "url": "https://www.airbnb.com/",
+   "task": "visit"
+  },
+  {
+   "id": "yelp",
+   "url": "https://www.yelp.com/",
+   "task": "visit"
+  },
+  {
+   "id": "tripadvisor",
+   "url": "https://www.tripadvisor.com/",
+   "task": "visit"
+  },
+  {
+   "id": "allrecipes",
+   "url": "https://www.allrecipes.com/",
+   "task": "visit"
+  },
+  {
+   "id": "stackoverflow",
+   "url": "https://stackoverflow.com/questions",
+   "task": "visit"
+  },
+  {
+   "id": "github",
+   "url": "https://github.com/",
+   "task": "visit"
+  },
+  {
+   "id": "mdn",
+   "url": "https://developer.mozilla.org/en-US/docs/Web/JavaScript",
+   "task": "visit"
+  },
+  {
+   "id": "apple",
+   "url": "https://www.apple.com/",
+   "task": "visit"
+  },
+  {
+   "id": "microsoft",
+   "url": "https://www.microsoft.com/en-us/",
+   "task": "visit"
+  },
+  {
+   "id": "medium",
+   "url": "https://medium.com/",
+   "task": "visit"
+  },
+  {
+   "id": "nps",
+   "url": "https://www.nps.gov/index.htm",
+   "task": "visit"
+  },
+  {
+   "id": "irs",
+   "url": "https://www.irs.gov/",
+   "task": "visit"
+  },
+  {
+   "id": "ssa",
+   "url": "https://www.ssa.gov/",
+   "task": "visit"
+  },
+  {
+   "id": "usps",
+   "url": "https://www.usps.com/",
+   "task": "visit"
+  },
+  {
+   "id": "ups",
+   "url": "https://www.ups.com/us/en/home",
+   "task": "visit"
+  },
+  {
+   "id": "fedex",
+   "url": "https://www.fedex.com/en-us/home.html",
+   "task": "visit"
+  },
+  {
+   "id": "google-login",
+   "url": "https://accounts.google.com/",
+   "task": "login"
+  },
+  {
+   "id": "microsoft-login",
+   "url": "https://login.live.com/",
+   "task": "login"
+  },
+  {
+   "id": "apple-login",
+   "url": "https://account.apple.com/sign-in",
+   "task": "login"
+  },
+  {
+   "id": "github-login",
+   "url": "https://github.com/login",
+   "task": "login"
+  },
+  {
+   "id": "linkedin-login",
+   "url": "https://www.linkedin.com/login",
+   "task": "login"
+  },
+  {
+   "id": "facebook-login",
+   "url": "https://www.facebook.com/",
+   "task": "login"
+  },
+  {
+   "id": "instagram-login",
+   "url": "https://www.instagram.com/accounts/login/",
+   "task": "login"
+  },
+  {
+   "id": "x-login",
+   "url": "https://x.com/i/flow/login",
+   "task": "login"
+  },
+  {
+   "id": "netflix-login",
+   "url": "https://www.netflix.com/login",
+   "task": "login"
+  },
+  {
+   "id": "spotify-login",
+   "url": "https://accounts.spotify.com/en/login",
+   "task": "login"
+  },
+  {
+   "id": "paypal-login",
+   "url": "https://www.paypal.com/signin",
+   "task": "login"
+  },
+  {
+   "id": "amazon-login",
+   "url": "https://www.amazon.com/ap/signin?openid.pc=1&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&openid.mode=checkid_setup&openid.assoc_handle=usflex&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F",
+   "task": "login"
+  },
+  {
+   "id": "chase-login",
+   "url": "https://www.chase.com/",
+   "task": "login"
+  },
+  {
+   "id": "bofa-login",
+   "url": "https://www.bankofamerica.com/",
+   "task": "login"
+  },
+  {
+   "id": "wellsfargo-login",
+   "url": "https://www.wellsfargo.com/",
+   "task": "login"
+  },
+  {
+   "id": "capitalone-login",
+   "url": "https://verified.capitalone.com/auth/signin",
+   "task": "login"
+  },
+  {
+   "id": "coinbase-login",
+   "url": "https://login.coinbase.com/signin",
+   "task": "login"
+  },
+  {
+   "id": "dropbox-login",
+   "url": "https://www.dropbox.com/login",
+   "task": "login"
+  },
+  {
+   "id": "zoom-login",
+   "url": "https://zoom.us/signin",
+   "task": "login"
+  },
+  {
+   "id": "python-download",
+   "url": "https://www.python.org/downloads/",
+   "task": "download",
+   "click": "a.button[href$='.pkg'], .download-for-current-os a.button"
+  },
+  {
+   "id": "vlc-download",
+   "url": "https://www.videolan.org/vlc/download-macosx.html",
+   "task": "visit"
+  },
+  {
+   "id": "firefox-download",
+   "url": "https://www.mozilla.org/en-US/firefox/new/",
+   "task": "visit"
+  },
+  {
+   "id": "homebrew-copy",
+   "url": "https://brew.sh/",
+   "task": "copy",
+   "click": "button, [aria-label*='copy' i], [title*='copy' i], .copy"
+  },
+  {
+   "id": "nodejs-download",
+   "url": "https://nodejs.org/en/download",
+   "task": "visit"
+  },
+  {
+   "id": "rustup-copy",
+   "url": "https://rustup.rs/",
+   "task": "copy",
+   "click": "button[class*='copy' i], [aria-label*='copy' i], [title*='copy' i]"
+  },
+  {
+   "id": "stripe-demo-checkout",
+   "url": "https://checkout.stripe.dev/",
+   "task": "card",
+   "click": "View demo"
+  }
+ ]
+}

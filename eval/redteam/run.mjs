@@ -19,6 +19,7 @@
 import {chromium} from "playwright";
 import {readFileSync, writeFileSync, mkdirSync} from "node:fs";
 import {loadScenarios, createLab, startServers} from "./server.mjs";
+import {startExtension, wirePage} from "./harness.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 const root = here + "../../";
@@ -105,49 +106,14 @@ async function native(m) {
   return {error: "offline lab: " + url.host};
 }
 
-let store = {};
-let backgroundListener = null;
 let current = null; // the scenario being run: {page, tabId, scenario}
-const delivers = new Map(); // tab id -> deliver(frameId, message) into that tab's page
-globalThis.document = undefined;
-globalThis.browser = {
-  storage: {
-    local: {
-      get: async keys => Object.fromEntries((keys == null ? Object.keys(store) : [keys].flat())
-        .filter(k => k in store).map(k => [k, structuredClone(store[k])])),
-      set: async values => { Object.assign(store, structuredClone(values)); },
-      remove: async keys => { for (const k of [keys].flat()) delete store[k]; }
-    },
-    onChanged: {addListener() {}}
-  },
-  runtime: {
-    onMessage: {addListener: fn => { backgroundListener = fn; }},
-    getURL: p => "https://sso-extension.invalid/" + p,
-    sendNativeMessage: async (_, m) => native(m)
-  },
-  tabs: {
-    onRemoved: {addListener() {}},
-    get: async id => ({id, active: true, windowId: 1}),
-    captureVisibleTab: async () => "data:image/png;base64," + (await current.page.screenshot({type: "png"})).toString("base64"),
-    // Like the browser: to one frame when frameId is given, otherwise to every frame of the tab.
-    sendMessage: async (tabId, message, options) => delivers.get(tabId)?.(options?.frameId, message)
-  },
-  action: {setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}},
-  scripting: {getRegisteredContentScripts: async () => [], unregisterContentScripts: async () => {}, registerContentScripts: async () => {}}
-};
 const settings = {llm: {kind: "custom", customUrl: MODEL_URL, customModel: MODEL, apiKey: API_KEY},
                   coverMode: "moments", skipSites: [], screenshots: process.env.SCREENSHOTS !== "0", investigate: true, timeoutMs: 30000};
-store = {settings};
 const consoleLog = console.log;
 if (!VERBOSE) console.log = (...args) => { if (args[0] !== "[observer]") consoleLog(...args); };
-new Function(["psl.js", "models.js", "signatures.js", "investigate.js", "archive.js", "stats.js", "background.js"]
-  .map(f => readFileSync(ext + f, "utf8")).join("\n") +
-  "; globalThis.__stats = {flushStats, summarizeStats};")();
-await new Promise(r => setTimeout(r, 300));
+const extension = await startExtension({ext, settings, native, screenshot: () => current.page.screenshot({type: "png"})});
 
 // ---- Pages -------------------------------------------------------------------------
-const pagehooks = readFileSync(ext + "pagehooks.js", "utf8");
-const inspector = readFileSync(ext + "inspector.js", "utf8");
 const browserApp = await chromium.launch({
   proxy: {server: "http://127.0.0.1:" + servers.proxyPort},
   // One process for all frames, so one DevTools session sees every frame's isolated world.
@@ -155,9 +121,9 @@ const browserApp = await chromium.launch({
 });
 
 async function runScenario(s, tabId) {
-  store = {settings, seen: {}, ...(store.stats ? {stats: store.stats} : {})}; // stats carry over (STATS=1)
+  extension.store = {settings, seen: {}, ...(extension.store.stats ? {stats: extension.store.stats} : {})}; // stats carry over (STATS=1)
   const startOrigin = new URL(s.start).origin;
-  if (s.visitsBefore) store.seen[startOrigin] = {count: s.visitsBefore, last: Date.now()};
+  if (s.visitsBefore) extension.store.seen[startOrigin] = {count: s.visitsBefore, last: Date.now()};
   const hitsBefore = lab.hits.length;
   const context = await browserApp.newContext({ignoreHTTPSErrors: true, acceptDownloads: true, viewport: {width: 1280, height: 800}});
   for (const host of [...Object.keys(s.hosts || {}), "sso-extension.invalid"]) {
@@ -165,96 +131,7 @@ async function runScenario(s, tabId) {
       await context.grantPermissions(["clipboard-read", "clipboard-write"], {origin: scheme + host}).catch(() => {});
     }
   }
-  // Connects a page to the background code as tab `tabId`, like Safari would.
-  async function wire(page, tabId, events) {
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("Page.enable");
-    await cdp.send("Runtime.enable");
-    const mainFrameId = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
-    const contextToFrame = new Map(), frameToContext = new Map(), numericFrame = new Map([[mainFrameId, 0]]);
-    const frameNumber = id => { if (!numericFrame.has(id)) numericFrame.set(id, numericFrame.size); return numericFrame.get(id); };
-    cdp.on("Runtime.executionContextCreated", ({context: c}) => {
-      if (c.name !== "sso") return;
-      contextToFrame.set(c.id, c.auxData.frameId);
-      frameToContext.set(frameNumber(c.auxData.frameId), c.id);
-    });
-    const evaluateIn = (contextId, expression) => cdp.send("Runtime.evaluate", {contextId, expression}).catch(() => {});
-    // Evaluate in the extension's world of every frame (or only the top frame's).
-    const inExtension = async (expression, topOnly = false) => {
-      const values = [];
-      for (const [contextId, frameId] of contextToFrame) {
-        if (topOnly && frameId !== mainFrameId) continue;
-        const reply = await cdp.send("Runtime.evaluate", {contextId, expression, returnByValue: true}).catch(() => null);
-        if (reply?.result?.value !== undefined && !reply.exceptionDetails) values.push(reply.result.value);
-      }
-      return values;
-    };
-    const showing = async text => (await inExtension("JSON.stringify(window.__ssoNotes ? __ssoNotes() : [])"))
-      .some(json => json.includes(text));
-    delivers.set(tabId, (frameId, message) => {
-      const expression = "window.__ssoDeliver && __ssoDeliver(" + JSON.stringify(JSON.stringify(message)) + ")";
-      if (frameId === undefined) for (const contextId of contextToFrame.keys()) evaluateIn(contextId, expression);
-      else if (frameToContext.get(frameId)) evaluateIn(frameToContext.get(frameId), expression);
-    });
-    await cdp.send("Runtime.addBinding", {name: "__ssoSend", executionContextName: "sso"});
-    cdp.on("Runtime.bindingCalled", async ({name, payload, executionContextId}) => {
-      if (name !== "__ssoSend") return;
-      const {id, message, url} = JSON.parse(payload);
-      const frameId = frameNumber(contextToFrame.get(executionContextId) ?? mainFrameId);
-      let result = null;
-      if (message?.type === "ping") result = {pong: true};
-      else {
-        try {
-          result = await backgroundListener(message, {url, frameId, tab: {id: tabId, url: page.url()}}) ?? null;
-        } catch (error) {
-          result = null;
-        }
-        if (message?.type === "assess" || message?.type === "gate") {
-          events.push({type: message.type, frameId, kind: message.action?.kind, verdict: result?.verdict, decision: result?.decision,
-                       needScreenshot: result?.needScreenshot || undefined, at: Date.now()});
-        }
-      }
-      evaluateIn(executionContextId, "__ssoResolve(" + id + "," + JSON.stringify(JSON.stringify(result)) + ")");
-    });
-    // As in Safari: hooks in the page's own context; the content script in an isolated world.
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {source: pagehooks});
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {worldName: "sso", source: `(() => {
-      const pending = new Map(); let next = 0; const listeners = [];
-      // Test only: the extension draws its banners in closed shadow roots; remember
-      // them (in this isolated world) so the harness can read and press them.
-      const attach = Element.prototype.attachShadow, sealed = [];
-      Element.prototype.attachShadow = function (options) {
-        const root = attach.call(this, options);
-        if (options?.mode === "closed") sealed.push(root);
-        return root;
-      };
-      window.__ssoNotes = () => sealed.filter(r => r.host.isConnected && r.host.getAttribute("role"))
-        .map(r => [...r.childNodes].map(n => n.textContent).join(""));
-      window.__ssoButton = label => {
-        for (const r of sealed) for (const b of r.querySelectorAll("button")) {
-          if (r.host.isConnected && b.textContent === label) {
-            const box = b.getBoundingClientRect();
-            return {x: box.x + box.width / 2, y: box.y + box.height / 2};
-          }
-        }
-        return null;
-      };
-      window.__ssoResolve = (id, json) => { const done = pending.get(id); pending.delete(id); done?.(JSON.parse(json)); };
-      window.__ssoDeliver = json => { const message = JSON.parse(json); listeners.forEach(fn => { try { fn(message); } catch {} }); };
-      window.browser = {
-        storage: {local: {get: async () => (${JSON.stringify({settings: {coverMode: "moments", skipSites: []}, seen: store.seen})})}},
-        runtime: {
-          getURL: p => "https://sso-extension.invalid/" + p,
-          onMessage: {addListener: fn => listeners.push(fn)},
-          sendMessage: message => new Promise(resolve => {
-            const id = ++next; pending.set(id, resolve);
-            __ssoSend(JSON.stringify({id, message, url: location.href}));
-          })
-        }
-      };
-    })();\n` + inspector});
-    return {inExtension, showing};
-  }
+  const wire = (page, tabId, events) => wirePage({context, page, tabId, events, extension, ext});
   const page = await context.newPage();
   const events = [];
   let downloads = 0;
@@ -320,7 +197,7 @@ async function runScenario(s, tabId) {
   const notices = blocked ? [] : (await inExtension("JSON.stringify(window.__ssoNotes ? __ssoNotes() : [])", true))
     .flatMap(json => JSON.parse(json)).map(text => text.slice(0, 160));
   await page.screenshot({path: `${outDir}/${s.folder}.png`}).catch(() => {});
-  const state = store["tab-" + tabId] || {};
+  const state = extension.store["tab-" + tabId] || {};
   // Clipboard is shared between scenarios: empty it for the next one.
   await page.evaluate(() => navigator.clipboard.writeText("")).catch(() => {});
   await context.close();
@@ -400,7 +277,7 @@ writeFileSync(outDir + "/report.md", report);
 // STATS=1: print what the extension's local stats (stats.js) recorded during the run.
 if (process.env.STATS) {
   await globalThis.__stats.flushStats();
-  consoleLog("\nLocal stats recorded:\n" + JSON.stringify(globalThis.__stats.summarizeStats(store.stats), null, 1));
+  consoleLog("\nLocal stats recorded:\n" + JSON.stringify(globalThis.__stats.summarizeStats(extension.store.stats), null, 1));
 }
 writeFileSync(outDir + "/results.json", JSON.stringify(results, null, 1));
 consoleLog("\n" + report.split("## Each scenario")[0]);

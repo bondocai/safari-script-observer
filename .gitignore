@@ -24,3 +24,6 @@ eval/phish/results/
 eval/redteam/node_modules/
 eval/redteam/results/
 xcode/release/
+
+# Real-site false-alarm test: results (screenshots of live sites)
+eval/realsites/results/

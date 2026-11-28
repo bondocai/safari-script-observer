@@ -40,9 +40,11 @@ browser.runtime.onMessage.addListener((message, sender) => {
   if (sender.url?.startsWith(browser.runtime.getURL(""))) return handleSettingsMessage(message);
 
   log("message", message?.type, "from", sender.url, "tab", sender.tab?.id);
+  // Answered for any page or frame (about:blank frames included), so a page's
+  // script never decides the extension is not running when it is.
+  if (message.type === "ping") return Promise.resolve({pong: true});
   const pageUrl = pageAddress(sender.url);
   if (!pageUrl) return;
-  if (message.type === "ping") return Promise.resolve({pong: true});
   // A frame asking whether the page around it was judged suspicious (see pageWary).
   if (message.type === "page-state") return Promise.resolve({wary: waryVerdict(tabs.get(sender.tab?.id ?? -1)?.page)});
   if (message.type === "bypass") return redeemBypass(sender.tab?.id ?? -1, pageUrl, message.token).then(reply => {

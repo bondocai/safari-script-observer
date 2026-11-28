@@ -537,7 +537,11 @@
       return false;
     }
 
+    const startedWithId = !!browser.runtime?.id;
     async function send(message) {
+      // This script outlived the extension it belonged to (the extension was updated
+      // or turned off while the tab stayed open): its id is gone and nothing can answer.
+      if (startedWithId && !browser.runtime?.id) return null;
       if (!await wakeBackground()) {
         console.warn("[Safari Script Observer] background script not responding; " + message.type + " skipped.");
         return null;
@@ -691,7 +695,12 @@
         fieldGuard.unchecked();
       } else {
         fieldGuard.open();
-        if (!result) banner("The extension could not check this page.", "warn");
+        // No verdict on a page that asks for nothing secret: no banner. A routine
+        // check that failed (often a tab left open across an extension update, whose
+        // script can no longer reach the extension) is not worth interrupting for;
+        // typing a password, a download or a clipboard command is still checked at
+        // that moment, and the person is told then if it can't be.
+        if (!result) console.warn("[Safari Script Observer] this page could not be checked; reload the tab if it was open before an update.");
       }
     }
 
