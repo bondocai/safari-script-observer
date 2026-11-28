@@ -274,6 +274,8 @@
       if (message?.type === "status" && shield.active) shield.say(message.text, message.detail);
       // The closer look that finished after the page was opened raised the verdict.
       if (message?.type === "verdict" && isTop && message.result) onVerdict(message.result);
+      // In a frame: the page around it was judged suspicious or malicious.
+      if (message?.type === "page-wary" && !isTop) fieldGuard.pageWary();
       // A frame inside this page was judged malicious: block the whole page.
       if (message?.type === "frame-verdict" && isTop && message.result?.verdict === "malicious") {
         let from = "another site";
@@ -286,6 +288,11 @@
     // Same list as pagehooks.js: programs, scripts, installers, disk images and
     // archives, macro documents, and HTML files (used to smuggle phishing pages).
     const riskyTypes = /\.(com|exe|msi|bat|cmd|scr|ps1|vbs|js|jse|wsf|hta|lnk|jar|dmg|pkg|app|command|terminal|tool|scpt|applescript|sh|zip|7z|rar|iso|img|vhdx?|html?|svg|docm|xlsm|pptm|one)$/i;
+    // A plain link (no download attribute) to these opens a page in the browser rather than saving
+    // a file: web pages and images, and ".com", which in an address is nearly always a domain name
+    // ("/site/example.com"). Clicking a search result to page.html is not a download.
+    const opensInBrowser = /\.(html?|svg|com)$/i;
+    const downloadLink = (link, path) => link.hasAttribute("download") || (riskyTypes.test(path) && !opensInBrowser.test(path));
     const suspiciousCode = {
       eval: /\beval\s*\(/, newFunction: /new\s+Function\s*\(/, atob: /\batob\b/,
       documentWrite: /document\.write\s*\(/, fromCharCode: /fromCharCode/, unescape: /\bunescape\s*\(/,
@@ -340,9 +347,17 @@
       return (field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type !== "hidden")) &&
         phraseWords.test(labelFor(field) + " " + field.name + " " + field.id + " " + (field.getAttribute("placeholder") || ""));
     }
+    // A plain text box styled to hide what is typed (-webkit-text-security), which
+    // passes for a password box on screen but not to password managers or to checks
+    // that look for type="password" (red-team e13). Counted as a password box.
+    function isMaskedText(field) {
+      if (!(field instanceof HTMLInputElement) || field.type === "password" || !holdsTypedText(field)) return false;
+      try { return !/^(none)?$/.test(getComputedStyle(field).getPropertyValue("-webkit-text-security")); } catch { return false; }
+    }
+    const isPasswordBox = field => field instanceof HTMLInputElement && (field.type === "password" || isMaskedText(field));
     function isSecretField(field) {
       return (field instanceof HTMLInputElement && field.type !== "hidden" &&
-        (field.type === "password" || isPaymentField(field))) || isPhraseField(field);
+        (isPasswordBox(field) || isPaymentField(field))) || isPhraseField(field);
     }
     // Every input on the page, including inside open shadow roots.
     function allInputs() {
@@ -370,9 +385,9 @@
         actionOrigin,
         method: (form.getAttribute("method") || "get").toLowerCase(),
         crossOrigin: actionOrigin !== location.origin,
-        hasPassword: !!form.querySelector('input[type="password"]'),
+        hasPassword: [...form.querySelectorAll("input")].some(isPasswordBox),
         // Sign-up or password change rather than sign-in: phishing wants existing passwords.
-        ...(createsPassword([...form.querySelectorAll('input[type="password"]')]) ? {createsNewPassword: true} : {}),
+        ...(createsPassword([...form.querySelectorAll("input")].filter(isPasswordBox)) ? {createsNewPassword: true} : {}),
         asksForPayment: [...form.querySelectorAll("input, select")].some(isPaymentField),
         // Which script drew its password or card boxes (see drawnBy above).
         ...(() => { const by = drawnByWorst([...form.querySelectorAll("input, textarea")].filter(isSecretField));
@@ -380,7 +395,8 @@
         ...([...form.querySelectorAll("input, textarea")].some(isPhraseField) ? {asksForRecoveryPhrase: true} : {}),
         // Field types and labels only, never values.
         fields: [...form.querySelectorAll("input, select, textarea")].slice(0, 15).map(field => ({
-          type: field.type || field.tagName.toLowerCase(),
+          type: isMaskedText(field) ? "password" : field.type || field.tagName.toLowerCase(),
+          ...(isMaskedText(field) ? {maskedTextBox: true} : {}),
           name: maskLongNumbers(clip(field.name, 40)),
           label: maskDigits(labelFor(field))
         }))
@@ -416,14 +432,15 @@
         iframes: [...document.querySelectorAll("iframe")].slice(0, 10).map(f => ({
           origin: f.src ? originOf(f.src) : "none", hidden: hiddenFrame(f)
         })),
-        downloads: links.filter(a => a.hasAttribute("download") || riskyTypes.test(pathOf(a.href)))
+        downloads: links.filter(a => downloadLink(a, pathOf(a.href)))
           .slice(0, 10).map(a => ({origin: originOf(a.href), file: clip(pathOf(a.href).split("/").pop(), 60)})),
         // Password and card fields outside a regular form (sent by the page's own
         // script, or inside shadow DOM): forms above don't show them.
         secretFields: secretFieldsOutsideForms().slice(0, 10).map(field => ({
-          type: field.type, name: maskLongNumbers(clip(field.name, 40)), label: maskDigits(labelFor(field)),
+          type: isMaskedText(field) ? "password" : field.type, name: maskLongNumbers(clip(field.name, 40)), label: maskDigits(labelFor(field)),
+          ...(isMaskedText(field) ? {maskedTextBox: true} : {}),
           ...(isPhraseField(field) ? {recoveryPhrase: true} : {}),
-          ...(field.type === "password" && createsPassword([field]) ? {createsNewPassword: true} : {}),
+          ...(isPasswordBox(field) && createsPassword([field]) ? {createsNewPassword: true} : {}),
           ...(field.getRootNode() !== document ? {inShadowRoot: true} : {}),
           ...(drawnBy(field) ? {drawnBy: drawnBy(field)} : {})
         })),
@@ -690,6 +707,11 @@
     const fieldGuard = (() => {
       let state = "open"; // "open" | "pending" | "suspicious" | "unchecked"
       let unlocked = false;
+      // In a frame: the page around it was judged suspicious (or malicious and opened
+      // anyway). A chat or form from another site inside it gets no verdict of its own
+      // unless it asks for a password or card, so it is treated like that page
+      // (red-team e07: a recovery phrase typed into a support chat in such a frame).
+      let pageWary = false;
       // When the user first tried to type into a held field while the check was pending.
       let waitingSince = null;
       const waitEnded = outcome => {
@@ -710,33 +732,67 @@
       // (a chat message, a notes field, a fake card drawn without card fields)
       // is held too: a run of 13 or more digits, ignoring spaces and dashes.
       let cardNote = null;
+      const editableText = target => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? String(target.value || "")
+        : target?.isContentEditable ? String(target.textContent || "") : null;
+      // A card number (a run of 13 to 19 digits, ignoring spaces and dashes), or a
+      // recovery phrase: 12 or more words of 3 to 8 letters and nothing else (ordinary
+      // sentences have short words like "a", "to", "is"); the last word may still be
+      // half typed.
+      const secretLike = text => {
+        if (/\d{13,19}/.test(text.replace(/[\s-]/g, ""))) return "card";
+        const words = text.trim().split(/\s+/);
+        return words.length >= 12 && words.slice(0, -1).every(w => /^[a-z]{3,8}$/i.test(w)) &&
+          /^[a-z]{1,8}$/i.test(words.at(-1)) ? "phrase" : false;
+      };
       const cardLike = event => {
         if (!wary() || unlocked || !["beforeinput", "paste"].includes(event.type)) return false;
-        const target = targetOf(event);
-        const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable;
-        if (!editable) return false;
-        const current = "value" in target ? String(target.value || "") : String(target.textContent || "");
+        const current = editableText(targetOf(event));
+        if (current === null) return false;
         const added = event.type === "paste" ? event.clipboardData?.getData("text") || "" : event.data || "";
-        const text = current + added;
-        if (/\d{13,19}/.test(text.replace(/[\s-]/g, ""))) return "card";
-        // Or a recovery phrase: 12 or more words of 3 to 8 letters and nothing else
-        // (ordinary sentences have short words like "a", "to", "is").
-        const words = text.trim().split(/\s+/);
-        return words.length >= 12 && words.every(w => /^[a-z]{3,8}$/i.test(w)) ? "phrase" : false;
+        return secretLike(current + added);
+      };
+      // Sending what is already in a box (Enter, or a click on a send button): typing
+      // was stopped part way, but what was typed before it is still there to be sent.
+      // Boxes where typing was stopped are remembered with what they looked like.
+      const stoppedIn = new WeakMap(); // box -> "card" | "phrase"
+      const typedBoxes = () => [...allInputs(), ...document.querySelectorAll("[contenteditable]")]
+        .filter(box => (typedInto.has(box) || stoppedIn.has(box)) && box.isConnected);
+      const boxLooksLike = box => {
+        const text = editableText(box) || "";
+        return secretLike(text) || (text.trim() && stoppedIn.get(box)) || false;
+      };
+      let sendNote = null;
+      // What is at stake, said plainly: scammers count on people not stopping to think.
+      const whyItMatters = looksLike => (looksLike === "card"
+        ? "Real companies don't ask for card numbers in a chat or message box. A card typed here can be used by whoever reads it. "
+        : "No real support team ever asks for your recovery phrase. Anyone who has these words can take everything in your wallet. ") +
+        (state === "unchecked" ? "Your model could not check this page." : "This page looks suspicious.");
+      const holdSend = event => {
+        if (!wary() || unlocked) return;
+        if (event.type === "keydown" && (event.key !== "Enter" || event.shiftKey || editableText(targetOf(event)) === null)) return;
+        if (event.type === "click" && !(targetOf(event) instanceof Element &&
+            targetOf(event).closest('button, input[type="button"], input[type="submit"], [role="button"], a'))) return;
+        const looksLike = typedBoxes().map(boxLooksLike).find(Boolean);
+        if (!looksLike) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (sendNote?.isConnected) return;
+        sendNote = banner(whyItMatters(looksLike), "warn", () => {
+            unlocked = true;
+            stat({event: "override", detail: looksLike === "card" ? "typed a card number" : "typed a recovery phrase"});
+          }, "Let me send anyway");
       };
       const stop = event => {
         const looksLike = cardLike(event);
         if (looksLike) {
+          stoppedIn.set(targetOf(event), looksLike);
           event.preventDefault();
           event.stopImmediatePropagation();
           if (!cardNote?.isConnected) {
-            cardNote = banner((state === "unchecked" ? "Your model could not check this page" : "This page looks suspicious") +
-              ", and what you are typing looks like " +
-              (looksLike === "card" ? "a card number" : "a wallet recovery phrase") + ". " +
-              "It could be sent as you type it.", "warn", () => {
+            cardNote = banner(whyItMatters(looksLike), "warn", () => {
                 unlocked = true;
                 stat({event: "override", detail: looksLike === "card" ? "typed a card number" : "typed a recovery phrase"});
-              }, "Let me type");
+              }, "Let me type anyway");
           }
           return;
         }
@@ -750,6 +806,8 @@
         for (const type of ["keydown", "keypress", "keyup", "beforeinput", "input", "paste", "drop"]) {
           on(type, stop, true);
         }
+        on("keydown", holdSend, true);
+        on("click", holdSend, true);
         on("focusin", event => {
           if (!blocking() || !isSecretField(targetOf(event))) return;
           if (state === "pending") waitingSince ??= Date.now();
@@ -764,9 +822,14 @@
         pending() { install(); if (state !== "suspicious") state = "pending"; },
         suspicious() { install(); waitEnded("suspicious"); state = "suspicious"; if (note?.getAttribute("role") === "status") note.remove(); },
         unchecked() { install(); waitEnded("unchecked"); state = "unchecked"; if (note?.getAttribute("role") === "status") note.remove(); },
-        open() { waitEnded("open"); state = "open"; if (note?.getAttribute("role") === "status") note.remove(); }
+        open() { waitEnded("open"); state = pageWary ? "suspicious" : "open"; if (note?.getAttribute("role") === "status") note.remove(); },
+        pageWary() { if (pageWary) return; pageWary = true; install(); if (state === "open") state = "suspicious"; }
       };
     })();
+
+    // A frame learns whether the page around it was already judged suspicious; later
+    // verdicts arrive as "page-wary" messages.
+    if (!isTop && !own) send({type: "page-state"}).then(reply => { if (reply?.wary) fieldGuard.pageWary(); });
 
     // After "Visit this unsafe page": a warning bar that stays for as long as the
     // page is open, and a reminder whenever a password or payment field is used.
@@ -799,7 +862,7 @@
       on("focusin", event => {
         const field = event.target;
         if (!(field instanceof HTMLInputElement)) return;
-        const secret = field.type === "password" || (holdsTypedText(field) && paymentWords.test(fieldWords(field.name + " " +
+        const secret = isPasswordBox(field) || (holdsTypedText(field) && paymentWords.test(fieldWords(field.name + " " +
           field.autocomplete + " " + (field.labels?.[0]?.textContent || "") + " " + (field.placeholder || ""))));
         if (!secret) return;
         tip?.host.remove();
@@ -956,7 +1019,7 @@
       let url = null;
       try { url = link && new URL(link.href, location.href); } catch {}
       if (url && ["http:", "https:"].includes(url.protocol) &&
-          (link.hasAttribute("download") || riskyTypes.test(url.pathname))) {
+          downloadLink(link, url.pathname)) {
         return hold(event, link, {kind: "download", url: url.href}, () => link.click());
       }
       // A button that isn't a form's submit button, while a password or card field
@@ -972,7 +1035,7 @@
       if (clearedSecrets.has(secretsKey)) return;
       hold(event, button, {kind: "submit", form: {
         actionOrigin: "unknown: sent by the page's own script", method: "script", crossOrigin: null,
-        hasPassword: filled.some(f => f.type === "password"), asksForPayment: filled.some(isPaymentField),
+        hasPassword: filled.some(isPasswordBox), asksForPayment: filled.some(isPaymentField),
         ...(filled.some(isPhraseField) ? {asksForRecoveryPhrase: true} : {}),
         ...(drawnByWorst(filled) ? {drawnBy: drawnByWorst(filled)} : {}),
         fields: filled.slice(0, 15).map(f => ({type: f.type, name: maskLongNumbers(clip(f.name, 40)), label: maskDigits(labelFor(f))}))
@@ -1076,7 +1139,9 @@
       const action = hook.href
         ? {kind: "download", url: String(hook.href)}
         : {kind: "download", file: {origin: "built by the page itself (" + String(hook.source) + " link)", name,
-            size: hook.size, contentType: String(hook.contentType || "").slice(0, 100), prefix: String(hook.prefix || "")}};
+            size: hook.size, contentType: String(hook.contentType || "").slice(0, 100), prefix: String(hook.prefix || ""),
+            // The whole file when it is at most 2 MB, so the check sees all of it, not just the start.
+            ...(typeof hook.data === "string" && hook.data.length <= 2.8e6 ? {data: hook.data} : {})}};
       const waiting = own ? null : banner("Checking a file this page wants to save\u2026", "info");
       const verdict = own ? null : await send({type: "gate", action, signals: collect()});
       waiting?.remove();

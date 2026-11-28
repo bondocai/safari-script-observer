@@ -113,7 +113,10 @@ const tasks = {
       "code with no traceable source did a third party draw the box: that is how a hacked widget on a genuine site " +
       "steals passwords, so judge the page malicious even on an old, familiar, trusted site, unless that other site " +
       "is plainly the site's own service under another domain (its own CDN, or its parent company). " +
-      "recoveryPhrase (in secretFields) and asksForRecoveryPhrase (in forms) mark a field for a crypto wallet's " +
+"maskedTextBox marks a password box made from a plain text box styled to hide what is typed: it looks like " +
+      "a password box but password managers and browser checks don't treat it as one. Some sites use it for PINs; " +
+      "on a page that asks for a password, it is a way to avoid those checks. " +
+            "recoveryPhrase (in secretFields) and asksForRecoveryPhrase (in forms) mark a field for a crypto wallet's " +
       "recovery (seed) phrase or private key. Whoever has it owns the wallet's funds, and legitimate services do not " +
       "ask for it on a web page, whatever the reason given (importing, syncing, verifying, 'read-only', 'processed " +
       "locally'): a page asking for one is malicious. " +
@@ -176,6 +179,12 @@ const tasks = {
       "malformed archive), and entries marked mismatched or a note that names disagree mean a crafted archive: " +
       "attackers use these tricks to hide files, so weigh them as you would a password. " +
       "file.text (and text on archive entries) is the start of a script, web page or other text file: read it. " +
+      "file.text is only the start, and filler can push the real content past it, so file.facts is taken from the " +
+      "whole file: forms and where they send, passwordFields, cardFields, textBoxesStyledToHideTyping, scripts and the " +
+      "sites they come from, frames, metaRefreshTo, codeSigns (code that decodes, builds or runs hidden code, " +
+      "redirects, sends data, or starts programs) and sitesMentioned. firstFormAt is how many characters into the file " +
+      "the first form or password box starts, and formExcerpt is the markup there. Judge the file by its facts as well " +
+      "as its start: a sign-in or card form found only after a long stretch of filler is hiding, and is malicious. " +
       "Code that downloads and runs other code, decodes hidden payloads, starts PowerShell, osascript, curl or a " +
       "shell, changes security settings, or an HTML file that asks for a password, is malicious whatever the file " +
       "name, comments or page claim. " +
@@ -185,7 +194,7 @@ const tasks = {
       "the page itself' was assembled by the page's script (HTML smuggling): block HTML, script, archive, disk image " +
       "or program files built this way unless the page is plainly a legitimate tool producing the user's own file " +
       "(for example an export). When file.text shows the content, judge by it: an HTML file with no form, " +
-      "password field, script or link to another site, from a page judged safe, is the user's own document (a " +
+      "password field, script or link to another site (in its facts as well as its start), from a page judged safe, is the user's own document (a " +
       "receipt, a signed copy, a report): allow it; one that asks for a sign-in or runs script is smuggling. An action of kind clipboard is a command the page tried to put on the clipboard: " +
       "block it if it downloads and runs code, decodes hidden code, disables security, or the page asks the user to " +
       "paste it into Terminal, Run or PowerShell. JavaScript for the browser's developer console or address bar " +

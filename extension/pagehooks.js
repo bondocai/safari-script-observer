@@ -86,6 +86,11 @@
 
   // ---- Files built by the page ------------------------------------------------------
   const riskyTypes = /\.(com|exe|msi|bat|cmd|scr|ps1|vbs|js|jse|wsf|hta|lnk|jar|dmg|pkg|app|command|terminal|tool|scpt|applescript|sh|zip|7z|rar|iso|img|vhdx?|html?|svg|docm|xlsm|pptm|one)$/i;
+  // A plain link (no download attribute) to these opens a page in the browser rather than saving
+  // a file: web pages and images, and ".com", which in an address is nearly always a domain name
+  // ("/site/example.com"). Clicking a search result to page.html is not a download.
+  const opensInBrowser = /\.(html?|svg|com)$/i;
+  const downloadLink = (link, path) => link.hasAttribute("download") || (riskyTypes.test(path) && !opensInBrowser.test(path));
   const maxBytes = 20 * 1024 * 1024;
 
   function toBase64(bytes) {
@@ -118,7 +123,7 @@
     if (builtByPage(this)) return void reportBuiltFile(this);
     let path = "";
     try { path = new URL(this.href, location.href).pathname; } catch {}
-    if (!this.isConnected && /^https?:/i.test(this.href) && (this.hasAttribute("download") || riskyTypes.test(path))) {
+    if (!this.isConnected && /^https?:/i.test(this.href) && downloadLink(this, path)) {
       return void report({type: "download", source: "link", href: this.href});
     }
     return anchorClick.call(this);
@@ -150,7 +155,12 @@
     for (const field of fields) {
       const value = field.isConnected ? String(field.value || "") : "";
       const digits = value.replace(/[\s-]/g, "");
-      if (field.type === "password" && value.length >= 4) found.push({kind: "password", value, field});
+      // A text box styled to hide what is typed counts as a password box too.
+      let masked = false;
+      if (field.type !== "password") {
+        try { masked = !/^(none)?$/.test(getComputedStyle(field).getPropertyValue("-webkit-text-security")); } catch {}
+      }
+      if ((field.type === "password" || masked) && value.length >= 4) found.push({kind: "password", value, field});
       else if (/^\d{13,19}$/.test(digits) && luhn(digits)) found.push({kind: "card number", value: digits, field});
     }
     return found;

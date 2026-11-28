@@ -21,6 +21,68 @@ function readableText(name, bytes, max) {
   return text.replace(/\d{4,}/g, "####").slice(0, max);
 }
 
+// Facts from the whole of a web page, SVG or script file being downloaded. The start
+// the model reads (readableText) can be harmless filler with the fake sign-in form or
+// the script further down, so these are taken from the entire file (up to 2 MB of
+// text). Found by pattern matching: nothing is rendered or run. The model judges them.
+const factLimits = {chars: 2 * 1024 * 1024, listed: 8, excerpt: 500};
+function fileFacts(name, bytes) {
+  const head = new TextDecoder("utf-8").decode(bytes.subarray(0, 4000));
+  const markupStart = /^\s*(<!doctype html|<html|<svg|<\?xml|<head|<body|<!--)/i.test(head);
+  if (!scriptTypes.test(name) && !markupStart && !/^\s*(#!|@echo|function |var |const |import )/i.test(head)) return null;
+  const printable = head.replace(/[^\t\n\r\x20-\x7e\u00a0-\uffff]/g, "").length / Math.max(1, head.length);
+  if (printable < 0.9) return null;
+  const text = new TextDecoder("utf-8").decode(bytes.subarray(0, factLimits.chars));
+  const mask = s => s.replace(/\d{4,}/g, "####");
+  const hostOf = address => {
+    const match = /^\s*(?:https?:)?\/\/([^\/?#:\s"'>]+)/i.exec(address || "");
+    return match ? match[1].toLowerCase().slice(0, 80) : null;
+  };
+  const attr = (tag, name) => new RegExp("\\b" + name + "\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i").exec(tag)?.slice(2).find(v => v !== undefined) ?? null;
+  const tags = name => [...text.matchAll(new RegExp("<" + name + "\\b[^>]*>", "gi"))];
+  const listed = values => [...new Set(values.filter(Boolean))].slice(0, factLimits.listed);
+  const facts = {characters: text.length, ...(bytes.length > factLimits.chars ? {readUpTo: factLimits.chars} : {})};
+
+  const markup = markupStart || /\.(html?|xhtml|svg|hta)$/i.test(name) || /<(form|input|script|iframe)\b/i.test(text);
+  if (markup) {
+    const forms = tags("form"), inputs = tags("input");
+    const passwords = inputs.filter(m => /^password$/i.test(attr(m[0], "type") || ""));
+    const masked = (text.match(/-webkit-text-security\s*:\s*(disc|circle|square)/gi) || []).length;
+    const cards = inputs.filter(m => /^cc-/i.test(attr(m[0], "autocomplete") || "") ||
+      /(card.?(number|num|no)|cvv|cvc|security.?code|expir)/i.test((attr(m[0], "name") || "") + " " + (attr(m[0], "id") || "")));
+    const scripts = tags("script");
+    const external = scripts.map(m => attr(m[0], "src")).filter(Boolean);
+    if (forms.length) facts.forms = {count: forms.length, sendTo: listed(forms.map(m => hostOf(attr(m[0], "action")) || "this file or a relative address"))};
+    if (passwords.length) facts.passwordFields = passwords.length;
+    if (masked) facts.textBoxesStyledToHideTyping = masked;
+    if (cards.length) facts.cardFields = cards.length;
+    if (scripts.length) facts.scripts = {inline: scripts.length - external.length, fromSites: listed(external.map(s => hostOf(s) || "relative address"))};
+    const frames = tags("iframe").map(m => hostOf(attr(m[0], "src")) || "relative or blank");
+    if (frames.length) facts.frames = listed(frames);
+    const refresh = tags("meta").find(m => /refresh/i.test(attr(m[0], "http-equiv") || ""));
+    if (refresh) facts.metaRefreshTo = hostOf((attr(refresh[0], "content") || "").replace(/^[^=]*=\s*/, "")) || "relative address";
+    // Where the first form or password box starts, and the markup there: after a long
+    // stretch of filler is how a sign-in form is hidden from a reader of the start.
+    const first = [forms[0]?.index, passwords[0]?.index, cards[0]?.index].filter(i => i !== undefined).sort((a, b) => a - b)[0];
+    if (first !== undefined) {
+      facts.firstFormAt = first;
+      facts.formExcerpt = mask(text.slice(Math.max(0, first - 100), first + factLimits.excerpt)).replace(/\s+/g, " ");
+    }
+  }
+  // Code that hides or fetches what it runs, and where it sends things.
+  const signs = {eval: /\beval\s*\(/, newFunction: /new\s+Function\s*\(/, atob: /\batob\s*\(/, fromCharCode: /fromCharCode/,
+    unescape: /\bunescape\s*\(/, documentWrite: /document\.write(ln)?\s*\(/, redirect: /location(\.href)?\s*=|location\.(replace|assign)\s*\(/,
+    sendsData: /\bfetch\s*\(|XMLHttpRequest|sendBeacon|new\s+WebSocket/, longEncodedString: /[A-Za-z0-9+\/=]{400,}/,
+    startsPrograms: /powershell|osascript|\bcurl\s+-|\bbash\s+-c|cmd(\.exe)?\s+\/c|WScript\.Shell|ActiveXObject/i};
+  const found = Object.keys(signs).filter(k => signs[k].test(text));
+  if (found.length) facts.codeSigns = found;
+  // Not the format names every SVG or XHTML file declares (xmlns addresses).
+  const formatNames = /(^|\.)(w3\.org|purl\.org|ns\.adobe\.com|schemas\.microsoft\.com|schemas\.openxmlformats\.org)$/;
+  const sites = listed((text.match(/https?:\/\/[a-z0-9.-]+/gi) || []).map(hostOf).filter(host => host && !formatNames.test(host)));
+  if (sites.length) facts.sitesMentioned = sites;
+  return facts;
+}
+
 function isZip(bytes) {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 }

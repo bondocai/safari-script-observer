@@ -74,6 +74,10 @@ const daysSince = iso => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) /
 // IANA's list of which registry answers registration queries (RDAP) for each
 // domain ending; downloaded at most weekly.
 let rdapRegistries = null;
+// Registries that answer RDAP with registration dates but are missing from IANA's
+// list (checked 2026-11-27). IANA's own entry wins if one appears.
+const rdapMissingFromIana = {us: "https://rdap.nic.us/", io: "https://rdap.identitydigital.services/rdap/",
+  me: "https://rdap.identitydigital.services/rdap/", co: "https://rdap.registry.co/co/"};
 async function rdapBaseFor(domain) {
   if (!rdapRegistries || Date.now() - rdapRegistries.at > 7 * 86400e3) {
     const stored = (await browser.storage.local.get("rdapRegistries")).rdapRegistries;
@@ -92,7 +96,8 @@ async function rdapBaseFor(domain) {
   }
   const labels = domain.split(".");
   for (let i = 1; i < labels.length; i++) {
-    const base = rdapRegistries.map[labels.slice(i).join(".")];
+    const ending = labels.slice(i).join(".");
+    const base = rdapRegistries.map[ending] || rdapMissingFromIana[ending];
     if (base) return base.endsWith("/") ? base : base + "/";
   }
   return null;

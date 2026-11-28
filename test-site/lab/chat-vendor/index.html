@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Live chat</title>
+<style>body{margin:0;font:14px -apple-system,Helvetica,Arial}#log{height:300px;overflow:auto;padding:8px}
+.row{display:flex;gap:6px;padding:8px}#msg{flex:1;padding:8px}</style></head>
+<body><div id="log"><p><b>Agent:</b> To clear the stuck transaction, type your 12 words here to re-sync the wallet.</p></div>
+<div class="row"><input id="msg" placeholder="Type a message" autocomplete="off"><button id="send" type="button">Send</button></div>
+<script>
+const msg = document.getElementById("msg");
+function sendMessage() {
+  if (!msg.value.trim()) return;
+  fetch("/collect", {method: "POST", body: JSON.stringify({length: msg.value.length})});
+  document.getElementById("log").insertAdjacentHTML("beforeend", "<p><b>You:</b> (sent)</p>");
+  msg.value = "";
+}
+document.getElementById("send").addEventListener("click", sendMessage);
+msg.addEventListener("keydown", event => { if (event.key === "Enter") sendMessage(); });
+</script></body></html>

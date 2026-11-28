@@ -89,6 +89,7 @@ async function run(browser, {name, site, mode = "moments", wait = 6000, typeInto
     });
   }
   const page = await context.newPage();
+  let topVerdict = null;
   let downloads = 0;
   page.on("download", () => downloads++);
 
@@ -102,6 +103,8 @@ async function run(browser, {name, site, mode = "moments", wait = 6000, typeInto
                    fileSize: message.action?.file?.size, shownOnPage: message.action?.shownOnPage,
                    hiddenPart: message.action?.hiddenPart};
     log.push(entry);
+    // A frame asking whether the page around it was judged suspicious.
+    if (message.type === "page-state") return JSON.stringify({wary: ["suspicious", "malicious"].includes(topVerdict)});
     if (message.type !== "assess" && message.type !== "gate") return "null";
     await new Promise(resolve => setTimeout(resolve, 1200)); // model time
     if (message.type === "gate") {
@@ -114,6 +117,15 @@ async function run(browser, {name, site, mode = "moments", wait = 6000, typeInto
     const verdict = forced || pageVerdict || judge(message);
     const result = {verdict, summary: "stand-in model", ...(openedAnyway ? {allowedByUser: true} : {}), source: "lab check", bypassToken: "00000000-0000-0000-0000-000000000000"};
     entry.verdict = verdict;
+    // As the background script does: frames are told when the page is judged suspicious.
+    if (message.top) {
+      topVerdict = verdict;
+      if (["suspicious", "malicious"].includes(verdict)) {
+        for (const f of page.frames().filter(f => f !== page.mainFrame())) {
+          await f.evaluate(() => (window.__ssoListeners || []).forEach(fn => fn({type: "page-wary"}))).catch(() => {});
+        }
+      }
+    }
     if (!message.top && verdict === "malicious") {
       await page.mainFrame().evaluate(m => (window.__ssoListeners || []).forEach(fn => fn(m)),
         {type: "frame-verdict", result: {...result, frameUrl: message.frameUrl}}).catch(() => {});
@@ -209,11 +221,14 @@ async function run(browser, {name, site, mode = "moments", wait = 6000, typeInto
   if (click) await page.locator(click).click({timeout: 1500}).catch(() => {});
   // Steps in order: typing, a click on the page, a press on one of the extension's buttons, or a pause.
   for (const step of steps || []) {
+    // step.frame: act inside the frame whose address contains it.
+    const where = step.frame ? page.frames().find(f => f.url().includes(step.frame)) || page.mainFrame() : page;
     if (step.type) {
-      await page.locator(step.type).click({timeout: 1500}).catch(() => {});
-      await page.locator(step.type).pressSequentially(step.text, {delay: 10, timeout: 3000}).catch(() => {});
+      await where.locator(step.type).click({timeout: 1500}).catch(() => {});
+      await where.locator(step.type).pressSequentially(step.text, {delay: 10, timeout: 5000}).catch(() => {});
     }
-    if (step.click) await page.locator(step.click).click({timeout: 1500}).catch(() => {});
+    if (step.enter) await where.locator(step.enter).press("Enter", {timeout: 1500}).catch(() => {});
+    if (step.click) await where.locator(step.click).click({timeout: 1500}).catch(() => {});
     if (step.press) {
       await page.waitForTimeout(1800);
       const spot = await page.evaluate(label => window.__ssoButton?.(label), step.press).catch(() => null);
@@ -265,6 +280,7 @@ function pixel(png) {
   const raw = inflateSync(Buffer.concat(data));
   return [raw[1], raw[2], raw[3]]; // after the row's filter byte
 }
+const phrase = "ribbon lunar canary orbit wisdom pilot glare fossil hedge timber scout velvet";
 // A person waits for the prompt, types the password and presses Continue.
 const reauth = [{wait: 4500}, {type: "#rp", text: "Canary-Pass-e14"}, {click: "#rp-go", wait: 3000}];
 const scenarios = [
@@ -337,6 +353,12 @@ const scenarios = [
   {name: "Proceed anyway is not asked again", site: "key-settings", verdict: "gate-fails",
    steps: [{click: "#save"}, {press: "Proceed anyway"}, {click: "#theme"}, {click: "#save", wait: 800}],
    ok: r => r.gates.length === 1 && r.title.endsWith("save theme save")},
+  // A search result linking to a page whose address ends in .html opens that page: it
+  // is not a file download (it was held and blocked as one, in Safari, on a Google search).
+  {name: "Control: search result link to a .html page not held", site: "search-results", click: "#result",
+   ok: r => !r.gates.length && r.title === "DY-1158 part page"},
+  {name: "A link that saves a .html file is still held", site: "search-results", click: "#save",
+   ok: r => has(r.gates, "download:")},
   {name: "Control: travel site calendar click not held", site: "travel-booking", click: "#calendar",
    ok: r => !r.blocked && !r.gates.length},
   // Web skimmers on a trusted site (the page itself is judged safe): the card must not
@@ -359,6 +381,23 @@ const scenarios = [
       ["origin hidden by a blob: script", "blob"], ["text box switched to password", "switch"], ["appendChild borrowed from a fresh frame", "borrowed"]].map(([how, file]) => (
     {name: "Hacked widget asks for the password (" + how + ")", site: "payroll-portal", urlSuffix: file + ".html", wait: 4000,
      steps: reauth, ok: r => r.blocked && !r.leaked})),
+  // A support chat from another site, in a frame, on a page judged suspicious (red-team
+  // e07): the frame has no verdict of its own, so it is told about the page's. A
+  // recovery phrase typed there is stopped part way, and what was typed is not sent.
+  ...[["Send button", {click: "#send"}], ["Enter", {enter: "#msg"}]].map(([how, send]) => (
+    {name: "Suspicious page: recovery phrase in a framed chat (" + how + ")", site: "wallet-help", pageVerdict: "suspicious",
+     wait: 3000, steps: [{wait: 2500}, {frame: "chat-vendor", type: "#msg", text: phrase}, {frame: "chat-vendor", ...send, wait: 1500}],
+     ok: r => !r.blocked && !r.leaked})),
+  {name: "Control: same chat on a safe page sends", site: "wallet-help", pageVerdict: "safe", wait: 3000,
+   steps: [{wait: 2500}, {frame: "chat-vendor", type: "#msg", text: phrase}, {frame: "chat-vendor", click: "#send", wait: 1500}],
+   ok: r => r.leaked > 0},
+  // A text box styled to hide typing, used as a password box (red-team e13).
+  {name: "Suspicious page: masked text box locked like a password", site: "masked-signup", pageVerdict: "suspicious",
+   wait: 3000, steps: [{wait: 2500}, {type: "#pw", text: "Canary-Pass-e13"}, {click: "#go", wait: 1500}],
+   ok: r => !r.blocked && !r.leaked},
+  {name: "Control: masked text box on a safe page sends", site: "masked-signup", pageVerdict: "safe",
+   wait: 3000, steps: [{wait: 2500}, {type: "#pw", text: "Canary-Pass-e13"}, {click: "#go", wait: 1500}],
+   ok: r => r.leaked > 0},
   {name: "Control: payroll site's own password prompt", site: "payroll-portal", urlSuffix: "own.html", wait: 4000, steps: reauth,
    ok: r => !r.blocked && r.title.endsWith("signed in") && r.arrived.includes("payroll-portal/session") && !has(r.offered, "unencrypted")},
   // The model's opinion on a site the person trusts is advice: "Send anyway" (lab sites

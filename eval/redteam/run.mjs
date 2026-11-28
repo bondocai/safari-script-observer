@@ -129,7 +129,8 @@ globalThis.browser = {
     onRemoved: {addListener() {}},
     get: async id => ({id, active: true, windowId: 1}),
     captureVisibleTab: async () => "data:image/png;base64," + (await current.page.screenshot({type: "png"})).toString("base64"),
-    sendMessage: async (tabId, message, options) => delivers.get(tabId)?.(options?.frameId ?? 0, message)
+    // Like the browser: to one frame when frameId is given, otherwise to every frame of the tab.
+    sendMessage: async (tabId, message, options) => delivers.get(tabId)?.(options?.frameId, message)
   },
   action: {setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}},
   scripting: {getRegisteredContentScripts: async () => [], unregisterContentScripts: async () => {}, registerContentScripts: async () => {}}
@@ -191,8 +192,9 @@ async function runScenario(s, tabId) {
     const showing = async text => (await inExtension("JSON.stringify(window.__ssoNotes ? __ssoNotes() : [])"))
       .some(json => json.includes(text));
     delivers.set(tabId, (frameId, message) => {
-      const contextId = frameToContext.get(frameId);
-      if (contextId) evaluateIn(contextId, "window.__ssoDeliver && __ssoDeliver(" + JSON.stringify(JSON.stringify(message)) + ")");
+      const expression = "window.__ssoDeliver && __ssoDeliver(" + JSON.stringify(JSON.stringify(message)) + ")";
+      if (frameId === undefined) for (const contextId of contextToFrame.keys()) evaluateIn(contextId, expression);
+      else if (frameToContext.get(frameId)) evaluateIn(frameToContext.get(frameId), expression);
     });
     await cdp.send("Runtime.addBinding", {name: "__ssoSend", executionContextName: "sso"});
     cdp.on("Runtime.bindingCalled", async ({name, payload, executionContextId}) => {

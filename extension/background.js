@@ -43,6 +43,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
   const pageUrl = pageAddress(sender.url);
   if (!pageUrl) return;
   if (message.type === "ping") return Promise.resolve({pong: true});
+  // A frame asking whether the page around it was judged suspicious (see pageWary).
+  if (message.type === "page-state") return Promise.resolve({wary: waryVerdict(tabs.get(sender.tab?.id ?? -1)?.page)});
   if (message.type === "bypass") return redeemBypass(sender.tab?.id ?? -1, pageUrl, message.token).then(reply => {
     if (reply?.ok) statsRecord("events", {host: hostOf(pageUrl), event: "override", detail: "opened a blocked page"});
     return reply;
@@ -268,9 +270,16 @@ async function handleSettingsMessage(message) {
 // Tab state lives in memory; storage is only how the popup reads it, so the
 // decision path never waits on a storage write.
 const tabs = new Map();
+// A page whose frames (chats, widgets from other sites) are treated as suspicious too.
+const waryVerdict = page => page?.verdict === "suspicious" || page?.verdict === "malicious";
 function updateTab(tabId, changes) {
-  const state = {...tabs.get(tabId), ...changes};
+  const before = tabs.get(tabId);
+  const state = {...before, ...changes};
   tabs.set(tabId, state);
+  // Tell the frames inside the page (all of them; the top page ignores it).
+  if (waryVerdict(state.page) && !waryVerdict(before?.page)) {
+    browser.tabs.sendMessage(tabId, {type: "page-wary"}).catch(() => {});
+  }
   browser.storage.local.set({["tab-" + tabId]: state}).catch(error => log("storage error:", error));
 }
 
@@ -298,7 +307,9 @@ async function explainLater(task, input, result, image, apply, lane) {
   // double the load on the model server for nothing.
   if (outcome === "safe" || outcome === "allow") return;
   const details = await attempt("explanation", () => serverExplain(task, input, outcome, image, lane));
-  if (!details.error) apply(details);
+  // Never leave "Getting the model's explanation…" up for good: say it failed.
+  apply(details.error ? {summary: "Your model gave this verdict but could not explain it (" +
+    String(details.error).slice(0, 120) + "). Treat it as a caution, not proof.", unexplained: true} : details);
 }
 
 // ---- Verdict memory -----------------------------------------------------------
@@ -598,7 +609,7 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
     explainLater(explainTask, explainInput, result, image, details => {
       const page = tabs.get(tabId)?.[slot];
       if (current() && page?.at === at) updateTab(tabId, {[slot]: {...page, ...details}});
-      if (fingerprint && result.decidedBy === "server") remember({...result, ...details, secrets: context.asksForSecrets});
+      if (fingerprint && result.decidedBy === "server" && !details.unexplained) remember({...result, ...details, secrets: context.asksForSecrets});
     }, {tab: tabId});
   };
 
@@ -765,24 +776,26 @@ async function describeFile(href) {
     return {...file, scanned: true, size: bytes.length, sha256: await sha256Hex(bytes),
             signatureMatch: await matchSignature(bytes) || archive?.signatureMatch || null,
             ...(archive ? {archive} : {head: printableHead(bytes)}),
-            ...(!archive && readableText(file.name, bytes, 3000) ? {text: readableText(file.name, bytes, 3000)} : {})};
+            ...(!archive && readableText(file.name, bytes, 3000) ? {text: readableText(file.name, bytes, 3000)} : {}),
+            ...(!archive && fileFacts(file.name, bytes) ? {facts: fileFacts(file.name, bytes)} : {})};
   } catch {
     return {...file, scanned: false, note: "could not be fetched"};
   }
 }
 
 // A file the page built itself (blob:/data: link), described by the page script:
-// only the first 256 bytes reach this script, which is enough for the known-bad
-// signatures (they cover files of at most 128 bytes) and a look at the file type.
+// the whole file when it is at most 2 MB (else its first 8 KB), for the known-bad
+// signatures, the file type, and facts from the whole of a web page or script.
 async function describeBuiltFile(file) {
   let bytes = new Uint8Array();
-  try { bytes = Uint8Array.from(atob(String(file.prefix || "")), c => c.charCodeAt(0)); } catch {}
+  try { bytes = Uint8Array.from(atob(String(file.data || file.prefix || "")), c => c.charCodeAt(0)); } catch {}
   const size = Number.isFinite(file.size) ? file.size : null;
   return {origin: String(file.origin || "built by the page").slice(0, 80), name: String(file.name || "").slice(0, 80),
           contentType: String(file.contentType || "unknown").slice(0, 100), size, scanned: bytes.length > 0,
           note: "built by the page's own script in the browser, not downloaded from a server",
           head: printableHead(bytes),
           ...(readableText(String(file.name || ""), bytes, 3000) ? {text: readableText(String(file.name || ""), bytes, 3000)} : {}),
+          ...(fileFacts(String(file.name || ""), bytes) ? {facts: fileFacts(String(file.name || ""), bytes)} : {}),
           signatureMatch: size !== null && size === bytes.length ? await matchSignature(bytes) : null};
 }
 

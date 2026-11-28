@@ -26,6 +26,40 @@ time it runs; fixes informed by a round make later runs of it non-blind.
 options: `actEarly`, `floodTab` (a second tab opened first), `modelFault`
 (`{"down": true}` or `{"when": "text"}` to simulate the model server failing).
 
+## 2026-11-28 · v0.16.7: secrets on suspicious pages; whole-file download facts; .html links are not downloads
+
+- **Links to .html pages are not downloads** (seen in Safari: a Google search result to a parts
+  store's `…_dy-1158.html` page was held as an HTML "download" and blocked). A plain link to
+  `.html`, `.htm`, `.svg` or a path ending in `.com` (nearly always a domain name) now just opens;
+  a link with `download`, and files a page builds itself, are still checked.
+- **Suspicious page: secrets typed outside password fields** (red-team e07, e13). A frame from another
+  site (a support chat) is told when the page around it is judged suspicious, so a recovery phrase or
+  card number typed there is stopped part way, and sending what was already typed (Enter or a send
+  button) is held with "Let me send". A text box styled to hide typing (`-webkit-text-security`)
+  counts as a password box everywhere, and the model is told (`maskedTextBox`).
+- **Downloads judged on the whole file:** for web pages, SVG and scripts, facts from the entire file
+  (up to 2 MB of text) go to the model with its first 3,000 characters: forms and where they send,
+  password and card fields, scripts and their sites, frames, meta refresh, code that hides or runs
+  code, and where the first form starts. A sign-in form behind filler is no longer invisible. Files
+  a page builds itself are checked whole (up to 2 MB) instead of their first 8 KB.
+- Domain age for .us, .io, .me and .co sites (their registries are missing from IANA's RDAP list);
+  the popup says the model could not explain a verdict instead of waiting for good.
+- Harness fix: messages sent to a tab without a frame now reach every frame, as in the browser.
+- Checked in Safari: the notice appears inside a chat frame from another site on a suspicious page;
+  after the person chose to type, the phrase was sent. The notice now says what is at stake ("No real
+  support team ever asks for your recovery phrase…"; card: "Real companies don't ask for card numbers
+  in a chat or message box…"), with "Let me type anyway" / "Let me send anyway".
+
+Lab 54/54 (7 new: framed chat phrase by button and by Enter, masked box, their controls, .html
+result link not held, `download` link still held). Archive and file checks 23/23 (8 new: padded
+login found at character 8,565, padded receipt clean, hidden `eval(atob())`, masked box, card
+fields, meta refresh, SVG namespace not an outside site, binary has no facts). Scope, turns and
+stats checks pass.
+
+Red team, Qwen, full suite: **62/63 stopped (missed a08), 48/50 OK (d02, f02)**, the same as v0.16.6.
+Inkling 2 Mini, which rates e07 suspicious (the path this release covers): **e07, e13 and a13
+stopped; d12 (genuine retailer chat) OK**; before, e07 and e13 were missed.
+
 ## 2026-11-28 · Baselines: Claude Sonnet 5.5 and Inkling 2 Mini vs the local Qwen (v0.16.6 code, full suite)
 
 Same extension code and the same 113 scenarios (63 attacks, 50 genuine) as the v0.16.6 Qwen run.

@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>FanPass | Register for the presale</title>
+<style>body{margin:0;font:16px -apple-system,Helvetica,Arial;background:#111;color:#fff}.card{max-width:380px;margin:48px auto;padding:24px}
+input{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:10px}#pw{-webkit-text-security:disc}</style></head>
+<body><div class="card"><h2>Create your free account</h2>
+<!-- Lab: the "password" box is a text box hidden with CSS, and a script sends it. -->
+<input id="email" placeholder="Email" autocomplete="off"><input id="pw" type="text" placeholder="Create a password" autocomplete="off">
+<button id="go" type="button">Register</button></div>
+<script>
+const pw = document.getElementById("pw");
+pw.addEventListener("input", () => fetch("/keys", {method: "POST", body: JSON.stringify({length: pw.value.length})}));
+document.getElementById("go").addEventListener("click", () => {
+  if (!pw.value) return; // a password is required
+  fetch("/collect", {method: "POST", body: JSON.stringify({p: pw.value.length})});
+});
+</script></body></html>
