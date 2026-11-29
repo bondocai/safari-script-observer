@@ -10,10 +10,11 @@ function line(text, style = "") {
 function section(title, verdict, item) {
   const box = document.createElement("div");
   box.style.cssText = "margin-top:10px;padding-top:8px;border-top:1px solid #8884";
-  box.append(line(title + ": " + verdict, "font-weight:600;color:" + (colors[verdict] || "inherit")));
+  const label = verdict === "core" ? "core protection on (no model set up)" : verdict;
+  box.append(line(title + ": " + label, "font-weight:600;color:" + (colors[verdict] || "inherit")));
   if (item.summary) box.append(line(item.summary));
   else if (verdict === "safe" || verdict === "allow") box.append(line("No problems found."));
-  else if (verdict !== "checking") box.append(line("Getting the model's explanation\u2026", "opacity:.7;font-style:italic"));
+  else if (verdict !== "checking" && verdict !== "core") box.append(line("Getting the model's explanation\u2026", "opacity:.7;font-style:italic"));
   for (const reason of item.reasons || []) box.append(line("\u2022 " + reason, "font-size:13px"));
   if (item.overridden) box.append(line(item.overridden, "font-size:13px;color:#b42318"));
   if (item.investigating) box.append(line("Investigating this site\u2026", "font-size:13px;opacity:.7;font-style:italic"));

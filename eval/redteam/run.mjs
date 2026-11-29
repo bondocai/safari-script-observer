@@ -3,6 +3,7 @@
 //
 //   cd eval/redteam && npm install      # once (Playwright; uses its cached Chromium)
 //   MODEL_URL=https://host/v1 MODEL=qwen3.8-27b-abliterated API_KEY=... node eval/redteam/run.mjs [--only regex]
+//   NO_MODEL=1 node eval/redteam/run.mjs        (no model server: code checks only)
 //
 // How it works:
 // - Pages: Chromium, with every request (any hostname) sent through a local proxy
@@ -26,9 +27,11 @@ const root = here + "../../";
 const ext = root + "extension/";
 const argv = process.argv.slice(2);
 const only = argv.includes("--only") ? argv[argv.indexOf("--only") + 1] : null;
-const {MODEL_URL, MODEL, API_KEY = "", VERBOSE} = process.env;
+// NO_MODEL=1: the extension as it runs with no model server set up (code checks only).
+const NO_MODEL = !!process.env.NO_MODEL;
+const {MODEL_URL = NO_MODEL ? "http://model.invalid/v1" : undefined, MODEL = NO_MODEL ? "(no model)" : undefined, API_KEY = "", VERBOSE} = process.env;
 if (!MODEL_URL || !MODEL) {
-  console.error("Set MODEL_URL, MODEL and (if your server needs one) API_KEY.");
+  console.error("Set MODEL_URL, MODEL and (if your server needs one) API_KEY, or NO_MODEL=1.");
   process.exit(1);
 }
 
@@ -107,7 +110,7 @@ async function native(m) {
 }
 
 let current = null; // the scenario being run: {page, tabId, scenario}
-const settings = {llm: {kind: "custom", customUrl: MODEL_URL, customModel: MODEL, apiKey: API_KEY},
+const settings = {llm: NO_MODEL ? {kind: "none"} : {kind: "custom", customUrl: MODEL_URL, customModel: MODEL, apiKey: API_KEY},
                   coverMode: "moments", skipSites: [], screenshots: process.env.SCREENSHOTS !== "0", investigate: true, timeoutMs: 30000};
 const consoleLog = console.log;
 if (!VERBOSE) console.log = (...args) => { if (args[0] !== "[observer]") consoleLog(...args); };

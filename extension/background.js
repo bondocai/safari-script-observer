@@ -46,7 +46,10 @@ browser.runtime.onMessage.addListener((message, sender) => {
   const pageUrl = pageAddress(sender.url);
   if (!pageUrl) return;
   // A frame asking whether the page around it was judged suspicious (see pageWary).
-  if (message.type === "page-state") return Promise.resolve({wary: waryVerdict(tabs.get(sender.tab?.id ?? -1)?.page)});
+  // Also whether core protection is on (no model set up): then every frame watches
+  // for recovery phrases and card numbers typed into message boxes.
+  if (message.type === "page-state") return settingsReady.then(() => ({wary: waryVerdict(tabs.get(sender.tab?.id ?? -1)?.page),
+                                                                      core: !llmEnabled()}));
   if (message.type === "bypass") return redeemBypass(sender.tab?.id ?? -1, pageUrl, message.token).then(reply => {
     if (reply?.ok) statsRecord("events", {host: hostOf(pageUrl), event: "override", detail: "opened a blocked page"});
     return reply;
@@ -111,7 +114,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
 // What the page script may report the user chose to do despite a warning.
 const overrideKinds = new Set(["typed on a suspicious page", "typed on an unchecked page", "typed a card number",
   "typed a recovery phrase", "went ahead after a failed check", "copied a command anyway", "saved a file anyway",
-  "sent anyway on a trusted site", "sent unencrypted"]);
+  "sent anyway on a trusted site", "sent unencrypted", "went ahead after a warning"]);
 
 // The address a page is checked under. A page a site builds in the browser
 // itself (blob:https://site/<id>, e.g. HTML smuggling) belongs to that site.
@@ -603,7 +606,7 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
     if (!current()) return;
     const at = Date.now();
     // A safe frame changes nothing the popup shows; a flagged one is listed.
-    if (frame && result.verdict === "safe") return;
+    if (frame && (result.verdict === "safe" || result.verdict === "core")) return;
     updateTab(tabId, {[slot]: {...result, ...where, at}});
     setBadge(tabId, result.verdict);
     // Attach the explanation only if this decision is still the one shown
@@ -702,10 +705,10 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
     return fallback;
   }
 
-  // No model server configured: local rules.
-  const rules = rulesAssess(signals);
-  record(rules);
-  return rules;
+  // No model set up: pages are not rated (core protection; see coreAssess).
+  const core = coreAssess();
+  record(core);
+  return core;
 }
 
 // ---- Action gating -----------------------------------------------------------
@@ -847,7 +850,9 @@ async function gateAction(tabId, action, signals, url, frameId = 0) {
           "this on purpose, so it is not allowed.", failure: server.cause || "unknown"};
     } else failure = server.cause || "unknown";
   }
-  if (!result) result = {...rulesGate(request), ...(failure ? {failure} : {})};
+  // No model set up: core protection's rules. A chosen model that could not be
+  // reached: the old rules, so the person is told it could not be checked.
+  if (!result) result = llmEnabled() ? {...rulesGate(request), ...(failure ? {failure} : {})} : coreGate(request);
 
   // Safety net: a known-bad signature always blocks, whatever a model said.
   const signature = request.action.file?.signatureMatch;

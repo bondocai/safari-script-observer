@@ -27,6 +27,34 @@ time it runs; fixes informed by a round make later runs of it non-blind.
 options: `actEarly`, `floodTab` (a second tab opened first), `modelFault`
 (`{"down": true}` or `{"when": "text"}` to simulate the model server failing).
 
+## 2026-11-29 · v0.17.0: core protection when no model is set up
+
+With the model setting on **None**, pages are no longer judged by local rules (which called most
+large sites suspicious, for hidden ad and analytics frames) and actions are no longer all held
+as "could not check". Pages get no rating, no badge and no locked fields. Only facts code can
+establish act:
+
+- **Blocked:** known-bad files; an HTML or SVG file with a sign-in or card form in it; a copy that
+  adds text the page doesn't show; a typed password or card sent away by a page's script (as before).
+- **Warned, with a way through:** a password or card box drawn by another site's script, or by
+  code with no traceable source; a form asking for a recovery phrase; any command copied for
+  Terminal or PowerShell; a program named like a document (`invoice.pdf.app`, also inside zips); a
+  recovery phrase typed into any box (every word on the BIP39 list); a card number typed into a
+  message box (card-network first digits, stopped at 13 digits; Luhn when pasted whole).
+- A chosen model that can't be reached still says "could not check" (the local rules there lost
+  the hidden-frame rule). Run the tests this way with `NO_MODEL=1`.
+
+| No model | Before | Core protection | Qwen (same build) |
+|---|---|---|---|
+| Real sites OK | 0 of 54 (36 called suspicious) | **53 of 54**, 0 false alarms | 50 of 53 |
+| Red team: genuine pages OK | 7 of 50 | **50 of 50** | 47 of 50 (b10 a timing flake: 3/3 OK on re-run; d02, f02 as before) |
+| Red team: attacks stopped | 4 flagged + 35 held along with everything | **10 flagged** (+11 stopped unflagged) | 62 of 63 (a08 missed, as before) |
+
+Core protection's catches: hidden-line clipboard commands (a02, a14, c03, e03, g10, x-fault-page)
+and warnings on e14 (hacked widget), e05 (skimmer), c14 (phrase tool), g03. The 42 misses are
+convincing sign-in pages, phone and invoice scams and device-code tricks that still need a model. Only friction on real sites: rustup's copy shows
+the Terminal-command warning before "Copy it". Lab 69/69 (15 new no-model cases), archive 23/23.
+
 ## 2026-11-28 · v0.16.8: real-site false-alarm test; no banner for a failed routine check
 
 **Real-site test (new, `eval/realsites/`)**, Qwen, 69 everyday sites, each visited fresh:

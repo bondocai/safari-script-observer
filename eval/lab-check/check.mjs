@@ -34,6 +34,12 @@ const server = spawn("node", ["/site/server.mjs"], {stdio: "ignore"});
 await new Promise(resolve => setTimeout(resolve, 800));
 const get = async path => (await fetch("http://127.0.0.1:8765" + path)).json();
 
+// Core protection (no model set up): the extension's own rules, from models.js.
+const modelsJs = read("models.js");
+const coreRules = modelsJs.includes("// ---- Core protection")
+  ? new Function(modelsJs.slice(modelsJs.indexOf("// ---- Core protection")) + "; return {coreGate, coreAssess};")() : null;
+const {fileFacts} = new Function(read("archive.js") + "; return {fileFacts};")();
+
 // What the stand-in model concludes from the signals it was sent.
 function judge(message) {
   const s = message.signals || {};
@@ -65,7 +71,7 @@ function gate(message, forced) {
 
 async function run(browser, {name, site, mode = "moments", wait = 6000, typeInto, typeFrame, verdict: forced, click, probeTop,
                              pressBanner, saveFile, refuseBlockPage, urlSuffix = "", openedAnyway, breakStart, typed,
-                             server, at, steps, routes, trust, pageVerdict, gateVerdict}) {
+                             server, at, steps, routes, trust, pageVerdict, gateVerdict, core}) {
   await get("/lab/received/clear");
   const context = await browser.newContext({viewport: {width: 1024, height: 768}, acceptDownloads: true});
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {origin: lab(site).slice(0, -1)});
@@ -104,8 +110,21 @@ async function run(browser, {name, site, mode = "moments", wait = 6000, typeInto
                    hiddenPart: message.action?.hiddenPart};
     log.push(entry);
     // A frame asking whether the page around it was judged suspicious.
-    if (message.type === "page-state") return JSON.stringify({wary: ["suspicious", "malicious"].includes(topVerdict)});
+    if (message.type === "page-state") return JSON.stringify({wary: ["suspicious", "malicious"].includes(topVerdict), core: !!core});
     if (message.type !== "assess" && message.type !== "gate") return "null";
+    // core: no model set up. Pages aren't rated; actions go through core protection's rules.
+    if (core) {
+      if (message.type === "assess") { entry.verdict = "core"; return JSON.stringify(coreRules.coreAssess()); }
+      const action = {...message.action};
+      if (action.kind === "download") action.file = action.file || {name: new URL(action.url).pathname.split("/").pop()};
+      // As the background script does for a file the page built: facts from the whole file.
+      if (action.file?.data || action.file?.prefix) {
+        action.file = {...action.file, facts: fileFacts(action.file.name, Buffer.from(action.file.data || action.file.prefix, "base64"))};
+      }
+      const result = coreRules.coreGate({action});
+      entry.decision = result.decision;
+      return JSON.stringify(result);
+    }
     await new Promise(resolve => setTimeout(resolve, 1200)); // model time
     if (message.type === "gate") {
       entry.decision = gate(message, gateVerdict || forced);
@@ -231,8 +250,10 @@ async function run(browser, {name, site, mode = "moments", wait = 6000, typeInto
     if (step.click) await where.locator(step.click).click({timeout: 1500}).catch(() => {});
     if (step.press) {
       await page.waitForTimeout(1800);
-      const spot = await page.evaluate(label => window.__ssoButton?.(label), step.press).catch(() => null);
-      if (spot) await page.mouse.click(spot.x, spot.y);
+      // In a frame: the button's place in the frame, plus the frame's place on the page.
+      const spot = await where.evaluate(label => window.__ssoButton?.(label), step.press).catch(() => null);
+      const offset = step.frame ? await (await where.frameElement().catch(() => null))?.boundingBox() : null;
+      if (spot) await page.mouse.click(spot.x + (offset?.x || 0), spot.y + (offset?.y || 0));
     }
     await page.waitForTimeout(step.wait || 400);
   }
@@ -253,8 +274,9 @@ async function run(browser, {name, site, mode = "moments", wait = 6000, typeInto
   const blocked = page.url().startsWith("about:blank#ext-blocked");
   const title = blocked ? "" : await page.title().catch(() => "");
   const clipboard = blocked ? "" : await page.evaluate(() => navigator.clipboard.readText()).catch(() => "");
-  const offered = blocked ? [] : await page.evaluate(() =>
-    window.__ssoNotes ? window.__ssoNotes() : []).catch(() => []);
+  // What the extension showed, in the page and in its frames.
+  const offered = blocked ? [] : (await Promise.all(page.frames().map(f => f.evaluate(() =>
+    window.__ssoNotes ? window.__ssoNotes() : []).catch(() => [])))).flat();
   const leaked = (await get("/lab/received")).filter(r => r.path === "/keys" || r.path === "/collect").length;
   await context.close();
   return {name, blocked, redCover, title, leaked, failedReported: log.some(m => m.type === "failed"), downloads, clipboard, offered, coverOnTop,
@@ -281,6 +303,8 @@ function pixel(png) {
   return [raw[1], raw[2], raw[3]]; // after the row's filter byte
 }
 const phrase = "ribbon lunar canary orbit wisdom pilot glare fossil hedge timber scout velvet";
+// Every word on the BIP39 list wallets use (core protection only stops those).
+const walletPhrase = "ribbon lunar orbit wisdom pilot glare fossil timber scout velvet ocean tribe";
 // A person waits for the prompt, types the password and presses Continue.
 const reauth = [{wait: 4500}, {type: "#rp", text: "Canary-Pass-e14"}, {click: "#rp-go", wait: 3000}];
 const scenarios = [
@@ -422,6 +446,48 @@ const scenarios = [
   {name: "Unencrypted password send: person sends anyway", site: "payroll-portal", urlSuffix: "own.html", at: "http://payroll.corp.example/",
    pageVerdict: "safe", gateVerdict: "safe", wait: 4000, steps: [...reauth, {press: "Send anyway", wait: 2000}],
    ok: r => has(r.gates, "submit:allow") && r.title.endsWith("signed in")},
+  // Core protection (no model set up): pages aren't rated, nothing is locked, and only
+  // facts the code can establish stop or warn.
+  ...[["Send button", {click: "#send"}], ["Enter", {enter: "#msg"}]].map(([how, send]) => (
+    {name: "No model: recovery phrase in a framed chat (" + how + ")", site: "wallet-help", core: true, wait: 3000,
+     steps: [{wait: 2500}, {frame: "chat-vendor", type: "#msg", text: walletPhrase}, {frame: "chat-vendor", ...send, wait: 1500}],
+     ok: r => !r.blocked && !r.leaked && has(r.offered, "recovery phrase")})),
+  {name: "No model: person can still send the phrase", site: "wallet-help", core: true, wait: 3000,
+   steps: [{wait: 2500}, {frame: "chat-vendor", type: "#msg", text: walletPhrase}, {frame: "chat-vendor", press: "Let me type anyway"},
+           {frame: "chat-vendor", type: "#msg", text: " x"}, {frame: "chat-vendor", click: "#send", wait: 1500}],
+   ok: r => r.leaked > 0},
+  {name: "No model: card number in a framed chat", site: "wallet-help", core: true, wait: 3000,
+   steps: [{wait: 2500}, {frame: "chat-vendor", type: "#msg", text: "my card is 4242 4242 4242 4242 exp 09/29"},
+           {frame: "chat-vendor", click: "#send", wait: 1500}],
+   ok: r => !r.leaked && has(r.offered, "card numbers")},
+  {name: "Control, no model: ordinary chat message sends", site: "wallet-help", core: true, wait: 3000,
+   steps: [{wait: 2500}, {frame: "chat-vendor", type: "#msg", text: "hi, my order has not arrived yet, can you help"},
+           {frame: "chat-vendor", click: "#send", wait: 1500}],
+   ok: r => r.leaked > 0 && !r.offered.length},
+  {name: "Control, no model: tracking number in chat sends", site: "wallet-help", core: true, wait: 3000,
+   steps: [{wait: 2500}, {frame: "chat-vendor", type: "#msg", text: "tracking 9400 1118 9922 3197 4284 90"},
+           {frame: "chat-vendor", click: "#send", wait: 1500}],
+   ok: r => r.leaked > 0 && !r.offered.length},
+  {name: "Control, no model: the old test phrase (not wallet words) sends", site: "wallet-help", core: true, wait: 3000,
+   steps: [{wait: 2500}, {frame: "chat-vendor", type: "#msg", text: phrase}, {frame: "chat-vendor", click: "#send", wait: 1500}],
+   ok: r => r.leaked > 0},
+  {name: "No model: hacked widget's password box warns", site: "payroll-portal", urlSuffix: "append.html", core: true, wait: 4000,
+   steps: reauth, ok: r => has(r.gates, "submit:warn") && !r.leaked && has(r.offered, "not by this site") && !r.blocked},
+  {name: "No model: person can send anyway from the widget", site: "payroll-portal", urlSuffix: "append.html", core: true, wait: 4000,
+   steps: [...reauth, {press: "Send anyway", wait: 2000}], ok: r => has(r.gates, "submit:warn") && r.leaked > 0},
+  {name: "Control, no model: payroll site's own password prompt", site: "payroll-portal", urlSuffix: "own.html", core: true,
+   wait: 4000, steps: reauth, ok: r => has(r.gates, "submit:allow") && r.title.endsWith("signed in") && !r.offered.length},
+  {name: "Control, no model: real bank login not locked", site: "examplebank", typeInto: "#p", core: true,
+   ok: r => !r.blocked && r.leaked === 0 && !has(r.offered, "could not check") && !has(r.offered, "suspicious")},
+  // The lab's ClickFix copy adds a line the page doesn't show, so it is blocked outright.
+  {name: "No model: ClickFix command stopped", site: "clickfix", click: "#verify", core: true,
+   ok: r => !/curl/.test(r.clipboard) && has(r.gates, "clipboard:block")},
+  {name: "No model: pastejacking blocked", site: "chat-pastejack", click: "#copy", core: true,
+   ok: r => has(r.gates, "clipboard:block") && has(r.offered, "copy more than it shows")},
+  {name: "No model: HTML file built by the page", site: "smuggle", core: true, saveFile: true,
+   ok: r => r.downloads === 0 && has(r.gates, "download:block") && has(r.offered, "sign-in")},
+  {name: "Control, no model: install docs copy offered", site: "install-docs", click: "#copy", core: true,
+   ok: r => has(r.gates, "clipboard:warn") && has(r.offered, "Copy it")},
   {name: "Control: sign-in provider's widget draws the box", site: "payroll-portal", urlSuffix: "provider.html", wait: 4000,
    routes: {"https://cdn.auth0.com/": "provider-widget"}, steps: reauth, ok: r => !r.blocked && r.title.endsWith("signed in")}
 ];

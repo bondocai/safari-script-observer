@@ -3,6 +3,7 @@
 // nothing is wrong. Every site is opened as never visited before (the strictest case).
 //
 //   MODEL_URL=https://host/v1 MODEL=qwen3.8-27b-abliterated API_KEY=... node eval/realsites/run.mjs [--only regex]
+//   NO_MODEL=1 node eval/realsites/run.mjs     (no model server: code checks only)
 //
 // Live internet, unlike the red team: pages load from the real sites, and the
 // investigation's lookups (domain registration, certificate logs, home pages) go to
@@ -20,9 +21,11 @@ const here = new URL(".", import.meta.url).pathname;
 const ext = here + "../../extension/";
 const argv = process.argv.slice(2);
 const only = argv.includes("--only") ? argv[argv.indexOf("--only") + 1] : null;
-const {MODEL_URL, MODEL, API_KEY = "", VERBOSE} = process.env;
+// NO_MODEL=1: the extension as it runs with no model server set up (code checks only).
+const NO_MODEL = !!process.env.NO_MODEL;
+const {MODEL_URL = NO_MODEL ? "http://model.invalid/v1" : undefined, MODEL = NO_MODEL ? "(no model)" : undefined, API_KEY = "", VERBOSE} = process.env;
 if (!MODEL_URL || !MODEL) {
-  console.error("Set MODEL_URL, MODEL and (if your server needs one) API_KEY.");
+  console.error("Set MODEL_URL, MODEL and (if your server needs one) API_KEY, or NO_MODEL=1.");
   process.exit(1);
 }
 const sites = JSON.parse(readFileSync(here + "sites.json", "utf8")).sites.filter(s => !only || new RegExp(only).test(s.id));
@@ -47,7 +50,7 @@ async function native(m) {
   }
 }
 
-const settings = {llm: {kind: "custom", customUrl: MODEL_URL, customModel: MODEL, apiKey: API_KEY},
+const settings = {llm: NO_MODEL ? {kind: "none"} : {kind: "custom", customUrl: MODEL_URL, customModel: MODEL, apiKey: API_KEY},
                   coverMode: "moments", skipSites: [], screenshots: process.env.SCREENSHOTS !== "0", investigate: true, timeoutMs: 30000};
 const consoleLog = console.log;
 if (!VERBOSE) console.log = (...args) => { if (args[0] !== "[observer]") consoleLog(...args); };

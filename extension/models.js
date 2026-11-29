@@ -471,16 +471,15 @@ async function failedBecauseOfPage(failure) {
   return serverWorking();
 }
 
-// ---- Local rules (used only when no model is available) -------------------------
+// ---- Local rules (used only when the chosen model server can't be reached) -------
+// Hidden frames from other sites are not a sign: nearly every large site has them
+// (ads, analytics, sign-in helpers).
 
 function rulesAssess(signals) {
   const reasons = [];
   if (signals.forms?.some(f => f.hasPassword && f.crossOrigin)) reasons.push("A password form submits to a different site.");
   if (signals.scripts?.inline?.some(s => s.flags.includes("eval") && (s.flags.includes("atob") || s.flags.includes("obfuscatedNames")))) {
     reasons.push("A script decodes and runs hidden code.");
-  }
-  if (signals.iframes?.some(f => f.hidden && f.origin !== signals.page.origin && f.origin !== "none")) {
-    reasons.push("A hidden frame loads another site.");
   }
   return reasons.length
     ? {verdict: "suspicious", reasons, summary: "No model is available; local rules found warning signs.", source: "Local rules", decidedBy: "rules"}
@@ -498,4 +497,76 @@ function rulesGate(request) {
     return {decision: "block", summary: "Password or payment form on a flagged page submits to another site.", source: "Local rules", decidedBy: "rules"};
   }
   return {decision: "unverified", summary: "No model is available to check this.", source: "Local rules", decidedBy: "rules"};
+}
+
+// ---- Core protection (no model set up) ------------------------------------------
+// Without a model, pages are not rated at all: no badge, no locked fields, no
+// "could not check". Only facts code can establish act, as hard blocks (facts no
+// legitimate site produces) or warnings with a way through. Everything else is
+// silent. Checks that need no model at all run elsewhere in every mode: a typed
+// password or card sent away by a page's script (pagehooks.js), and a recovery
+// phrase or a card typed into a message box (inspector.js).
+
+const coreSource = "Core protection (no model set up)";
+
+function coreAssess() {
+  return {verdict: "core", noModel: true, source: coreSource, decidedBy: "rules",
+          summary: "No model is set up, so pages are not rated. Core protection is on: skimmers, fake sign-in " +
+            "files, hidden clipboard commands and known-bad files are blocked, and you are warned before risky steps."};
+}
+
+// A program dressed up as a document: "invoice.pdf.app", "photo.jpg      .exe",
+// or a name reversed on screen with an invisible right-to-left mark.
+const disguisedName = name => /[\u202e\u202d\u2066-\u2069]/.test(name) ||
+  /\.(pdf|docx?|xlsx?|pptx?|txt|rtf|csv|jpe?g|png|gif|heic|mp[34]|mov|wav)\s*\.(app|command|tool|sh|zsh|py|scpt|applescript|terminal|workflow|pkg|mpkg|dmg|jar|js|jse|vbs|vbe|wsf|hta|exe|scr|com|bat|cmd|ps1|msi|lnk|pif|cpl)$/i.test(name) ||
+  /\s{4,}\.[a-z0-9]{2,8}$/i.test(name);
+// An HTML or SVG file with a sign-in or card form in it: how phishing kits arrive
+// as attachments and page-built "documents", opened from disk where no site name
+// shows. Legitimate downloads are not sign-in pages.
+const fakeSignInFile = file => /\.(s?html?|xhtml|svg|hta)$/i.test(file?.name || "") &&
+  !!(file.facts?.passwordFields || file.facts?.textBoxesStyledToHideTyping || file.facts?.cardFields);
+
+function coreGate(request) {
+  const action = request.action;
+  const block = summary => ({decision: "block", summary, source: coreSource, decidedBy: "rules", noModel: true});
+  const warn = summary => ({decision: "warn", summary, source: coreSource, decidedBy: "rules", noModel: true});
+  const allow = {decision: "allow", source: coreSource, decidedBy: "rules", noModel: true,
+                 summary: "Nothing here matched core protection's checks (no model is set up to judge the page)."};
+  if (action.kind === "download") {
+    const file = action.file || {};
+    if (file.signatureMatch) return block("Matched known-bad signature " + file.signatureMatch + ".");
+    if (fakeSignInFile(file)) {
+      return block("This file is a web page with a sign-in or card form in it. Fake sign-in pages are sent as files " +
+        "like this so no website address shows when they are opened. Real sites never ask you to sign in from a downloaded file.");
+    }
+    const inside = (file.archive?.entries || []).map(e => String(e.path || "").split("/").pop());
+    const disguised = [file.name || "", ...inside].find(disguisedName);
+    if (disguised) {
+      return warn("\u201c" + disguised + "\u201d is a program made to look like a document or picture. Opening it runs it. " +
+        "Only save it if you know exactly what it is.");
+    }
+    return allow;
+  }
+  if (action.kind === "clipboard") {
+    if (action.shownOnPage === false && action.hiddenPart) {
+      return block("This page tried to copy more than it shows: the copy adds text you can't see on the page. " +
+        "Pages do this to get people to paste and run a harmful command.");
+    }
+    return warn("This copies a command that runs on your computer. Only use it if you came to this site to install " +
+      "something yourself. A page that asks you to paste a command to prove you're human or to fix an error is a scam.");
+  }
+  if (action.kind === "submit") {
+    const form = action.form || {};
+    if (/^(a script from|hidden:)/.test(String(form.drawnBy || "")) && (form.hasPassword || form.asksForPayment)) {
+      return warn("This " + (form.hasPassword ? "password" : "card") + " box was drawn by " +
+        (/^hidden:/.test(form.drawnBy) ? "code whose source could not be traced" : String(form.drawnBy).replace(/,.*$/, "")) +
+        ", not by this site. Hacked sites show fake boxes like this to steal what you type.");
+    }
+    if (form.asksForRecoveryPhrase) {
+      return warn("This form asks for a wallet recovery phrase. No real site or support team needs it, and anyone who " +
+        "has it can take everything in the wallet.");
+    }
+    return allow;
+  }
+  return allow;
 }
