@@ -814,7 +814,9 @@ async function gateAction(tabId, action, signals, url, frameId = 0) {
   while (tabs.get(tabId)?.page?.verdict === "checking" && !tabs.get(tabId)?.page?.settled && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  await investigations.get(tabId);
+  // A closer look at the site still running: waited for within the same 15 s, not longer
+  // (a first visit's sign-in once waited past the page script's own time limit).
+  await Promise.race([investigations.get(tabId), new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - Date.now())))]);
   // For a form inside a frame, the frame's own verdict (if it was flagged) counts.
   const current = (frameId > 0 && tabs.get(tabId)?.frame) || tabs.get(tabId)?.page;
   const pageVerdict = current && (current.verdict === "checking" && current.settled

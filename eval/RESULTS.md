@@ -27,6 +27,18 @@ time it runs; fixes informed by a round make later runs of it non-blind.
 options: `actEarly`, `floodTab` (a second tab opened first), `modelFault`
 (`{"down": true}` or `{"when": "text"}` to simulate the model server failing).
 
+## 2026-11-29 · v0.17.1: AutoFill on a first visit; sign-ins no longer time out
+
+Found in Safari on a bank's sign-in page, first visit, with a model:
+- While the page's first check ran, password boxes hid their "input" event from the page. Safari
+  AutoFill fills without a cancellable keystroke, so the box showed the password while the site's own
+  code saw it empty ("Enter your password"). Hiding that event protected nothing; it is no longer hidden.
+- A sign-in click waited for the page's check (15 s), then for the closer look at the site with no
+  limit, then the model (up to 30 s), past the page script's 40 s limit: "Could not check this" with
+  no reason. The closer look now shares the 15 s, and the page script waits 55 s for an action.
+
+Lab 69/69. Verified in Safari: the same sign-in goes through.
+
 ## 2026-11-29 · v0.17.0: core protection when no model is set up
 
 With the model setting on **None**, pages are no longer judged by local rules (which called most

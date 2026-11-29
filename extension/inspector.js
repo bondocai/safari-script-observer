@@ -188,7 +188,10 @@
         event.stopImmediatePropagation();
         if (event.type === "focusin" && event.target instanceof HTMLElement) event.target.blur();
       };
-      const events = ["keydown", "keypress", "keyup", "beforeinput", "input", "paste", "drop",
+      // Not "input": by then the value has already changed (AutoFill fills without a
+      // beforeinput), so hiding it protects nothing and leaves the site's own code
+      // thinking the box is empty ("Enter your password" on Fidelity).
+      const events = ["keydown", "keypress", "keyup", "beforeinput", "paste", "drop",
                       "mousedown", "pointerdown", "click", "auxclick", "submit", "focusin"];
       const toTop = () => {
         if (!active) return;
@@ -554,8 +557,9 @@
         return null;
       }
       try {
-        // Long enough for the analyzer's own 30 s model timeout.
-        return await withTimeout(browser.runtime.sendMessage(message), 40000);
+        // Long enough for the analyzer's own 30 s model timeout; an action also waits
+        // up to 15 s for the page's own first check (see gateAction).
+        return await withTimeout(browser.runtime.sendMessage(message), message.type === "gate" ? 55000 : 40000);
       } catch (error) {
         console.warn("[Safari Script Observer] " + message.type + " failed:", error.message);
         return null;
@@ -852,7 +856,8 @@
       const install = () => {
         if (installed) return;
         installed = true;
-        for (const type of ["keydown", "keypress", "keyup", "beforeinput", "input", "paste", "drop"]) {
+        // Not "input" (see the cover's list): AutoFill on the right site must reach the site.
+        for (const type of ["keydown", "keypress", "keyup", "beforeinput", "paste", "drop"]) {
           on(type, stop, true);
         }
         on("keydown", holdSend, true);
@@ -1067,7 +1072,7 @@
         return banner(verdict.checkFailed ? "Blocked: this page could not be checked although your model server is working."
           : "Blocked by your model. Open the extension for details." + (hardEvidence(action.form) ? "" : notTrustedHint), "danger");
       }
-      banner("Could not check this. " + (verdict?.summary || ""), "warn", () => {
+      banner("Could not check this" + (verdict?.summary ? ". " + verdict.summary : " in time."), "warn", () => {
         stat({event: "override", detail: "went ahead after a failed check"});
         go();
       });
