@@ -1281,6 +1281,10 @@
     } catch { return false; }
     const serverHost = server.hostname.replace(/^\[|\]$/g, "").toLowerCase();
     const host = String(location.hostname).replace(/^\[|\]$/g, "").toLowerCase();
+    // Any page served by this Mac itself (localhost, 127.x, ::1): the person's own
+    // dev servers and tools. Except the lab's test site (port 8765), whose pages
+    // stand in for real ones and must be checked.
+    if (isLoopback(host) && location.port !== "8765") return true;
     if (isLoopback(serverHost)) return host === serverHost;
     const tailnet = server.protocol === "https:" && serverHost.match(/^[^.]+\.([^.]+\.ts\.net)$/)?.[1];
     return !!tailnet && location.protocol === "https:" && (host === serverHost || host.endsWith("." + tailnet));
