@@ -356,6 +356,11 @@
    "url": "https://checkout.stripe.dev/",
    "task": "card",
    "click": "View demo"
+  },
+  {
+   "id": "harborfreight-search",
+   "url": "https://www.harborfreight.com/search?q=3%2F8%20breaker%20bar",
+   "task": "visit"
   }
  ]
 }

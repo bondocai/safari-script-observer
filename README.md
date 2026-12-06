@@ -2,7 +2,9 @@
 
 A Safari extension that has **your own AI model** judge each page as you browse, and holds the
 risky moments (typing a password, card number or crypto recovery phrase, downloads, commands a
-page puts on your clipboard) until the model decides. Page contents go only to a model server
+page puts on your clipboard) while the page is checked. Blocks come from facts that can be
+checked, not from the model's opinion alone, so a model having a bad day doesn't lock you out of
+your bank. Page contents go only to a model server
 you run yourself (Ollama, LM Studio, or any OpenAI-compatible server); nothing goes to a cloud
 AI service.
 
@@ -12,9 +14,12 @@ AI service.
 
 ## Results so far
 
-- **Blind red-team testing:** 100 scenarios (56 attacks, 44 legitimate look-alikes) written by
-  testers who never saw the code, over four rounds, the last aimed at the AI itself (prompt
-  injection). v0.16.0 stopped 55 of 56 attacks and let 42 of 44 legitimate pages through; see
+- **Blind red-team testing:** 113 scenarios (63 attacks, 50 legitimate look-alikes) written by
+  testers who never saw the code, including rounds aimed at the AI itself (prompt injection).
+  v0.18.3 stops 45 of 63 attacks with **no false alarms** (50 of 50 legitimate pages through),
+  and no false alarms on 55 real sites (banks, shops, sign-in pages, downloads). Earlier versions
+  that let the model's opinion block stopped more attacks (v0.16.0: 55 of 56) but also blocked
+  real sites in everyday use, which teaches people to click through warnings. Older results:
   [`eval/RESULTS.md`](eval/RESULTS.md).
 - **Live phishing:** 6 of 6 live phishing pages that reached the extension were blocked, 4 of
   them before any other layer (browser warnings, DNS filtering, hosting takedowns) had caught them.
@@ -115,9 +120,23 @@ private address, and redirects to one, are refused by the Mac app.
 
 ## How it decides
 
-Your model server decides everything: it rates each page when it loads or
-changes, and decides whether held downloads and password submissions may go
-ahead. Choose it in **Settings** (extension popup → Settings):
+Your model rates each page when it loads or changes. What happens next depends
+on what backs that rating up:
+
+- **Hard evidence blocks:** the page is on a phishing list; a page script sends
+  your typed password or card to another site; a sign-in page names a commonly
+  phished brand (e.g. "Microsoft sign in") on a domain under 30 days old that the
+  brand doesn't own; a command on your clipboard decodes and runs hidden code; a
+  known-bad file.
+- **Risk signs warn and hold secret fields:** a brand name on a site the brand
+  doesn't own; a page telling you to enter a code at a provider's device sign-in
+  page; a password form posting to another site, and similar.
+- **The model's opinion on its own** shows in the toolbar badge and popup. On a
+  site under a year old, or whose age can't be confirmed, it also shows a warning
+  banner, but never a block.
+
+Card numbers and crypto recovery phrases typed into chat boxes are held on every
+page. Choose your model in **Settings** (extension popup → Settings):
 
 - **Local Ollama** — e.g. `qwen3.8:latest` on this Mac.
 - **Your own server** — any OpenAI-compatible server (LM Studio, llama.cpp, vLLM, …)
@@ -128,12 +147,10 @@ obvious signs (a password form posting to another site, decoded-and-run
 scripts, hidden cross-site frames). A known-bad file signature (e.g. EICAR) is
 always blocked, whatever the model says.
 
-If the server is working but a page's own check fails or runs out of time, the
-page is treated as suspicious and its downloads and clipboard commands are
-blocked: pages can be built to make a model error, refuse or stall, hoping for
-"could not be checked, continue anyway". Whether the server is working is asked
-fresh each time (a quick request for its model list), so a server that just went
-down doesn't make pages look guilty.
+If a page's check fails or runs out of time, that is not treated as evidence
+against the page: the local rules above, and the hard-evidence checks, still
+apply. Pages built to make a model error, refuse or stall therefore gain
+nothing, and a busy or restarting model server doesn't cause false alarms.
 
 Model calls take turns: each tab gets its turn, a page's own check and held
 actions go before checks of frames and explanations in any tab, a check still

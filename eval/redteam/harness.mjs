@@ -35,7 +35,8 @@ export async function startExtension({ext, settings, native, screenshot}) {
     action: {setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}},
     scripting: {getRegisteredContentScripts: async () => [], unregisterContentScripts: async () => {}, registerContentScripts: async () => {}}
   };
-  new Function(["psl.js", "models.js", "signatures.js", "investigate.js", "archive.js", "stats.js", "background.js"]
+  // The same scripts, in the same order, as the extension itself loads.
+  new Function(JSON.parse(readFileSync(ext + "manifest.json", "utf8")).background.scripts
     .map(f => readFileSync(ext + f, "utf8")).join("\n") +
     "; globalThis.__stats = {flushStats, summarizeStats};")();
   await new Promise(r => setTimeout(r, 300));

@@ -112,7 +112,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
 });
 
 // What the page script may report the user chose to do despite a warning.
-const overrideKinds = new Set(["typed on a suspicious page", "typed on an unchecked page", "typed a card number",
+const overrideKinds = new Set(["opened a device sign-in page", "typed on a suspicious page", "typed on an unchecked page", "typed a card number",
   "typed a recovery phrase", "went ahead after a failed check", "copied a command anyway", "saved a file anyway",
   "sent anyway on a trusted site", "sent unencrypted", "went ahead after a warning"]);
 
@@ -306,12 +306,17 @@ async function attempt(label, fn) {
 
 // Explanations are fetched after the decision has already been acted on.
 async function explainLater(task, input, result, image, apply, lane) {
-  const outcome = result[task.key];
-  if (!task.values.includes(outcome) || result.decidedBy === "rules" || result.summary) return;
+  const outcome = result.opinion || result[task.key];
+  if (!task.values.includes(outcome) || result.decidedBy === "rules" || (result.summary && !result.opinion)) return;
   // Only warnings and blocks get an explanation; explaining every safe page would
   // double the load on the model server for nothing.
   if (outcome === "safe" || outcome === "allow") return;
   const details = await attempt("explanation", () => serverExplain(task, input, outcome, image, lane));
+  // A decision whose summary states the facts keeps it; the model's own view is kept beside it.
+  if (result.opinion) {
+    if (!details.error) apply({modelSummary: details.summary, modelReasons: details.reasons, explainedIn: details.explainedIn});
+    return;
+  }
   // Never leave "Getting the model's explanation…" up for good: say it failed.
   apply(details.error ? {summary: "Your model gave this verdict but could not explain it (" +
     String(details.error).slice(0, 120) + "). Treat it as a caution, not proof.", unexplained: true} : details);
@@ -418,6 +423,8 @@ async function rememberVerdict(pageKey, fingerprint, sketch, result) {
   const {verdicts = {}} = await browser.storage.local.get("verdicts");
   verdicts[pageKey] = {...verdicts[pageKey], fingerprint, sketch, model: modelId(), at: Date.now(), secrets: !!result.secrets,
     verdict: result.verdict, source: result.source, investigation: result.investigation,
+    factChecked: !!result.factChecked, opinion: result.opinion,
+    modelSummary: result.modelSummary, modelReasons: result.modelReasons,
     ...(result.summary && {summary: result.summary, reasons: result.reasons})};
   // Keep storage bounded: drop the oldest entries.
   const keys = Object.keys(verdicts);
@@ -518,7 +525,7 @@ async function assessFrame(tabId, signals, fpSource, context, topUrl) {
       summary: "This page has an unusual number of frames asking for passwords or payment details.",
       reasons: ["More than " + maxSecretFrames + " frames on this page ask for passwords or payment details."]};
     updateTab(tabId, {frame: {...result, origin: signals.page.origin, path: signals.page.path, at: Date.now()}});
-    setBadge(tabId, result.verdict);
+    setBadge(tabId, result.verdict !== "safe" ? result.verdict : result.opinion ? "suspicious" : result.verdict);
     return result;
   }
   frames.add(context.frameId);
@@ -608,7 +615,7 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
     // A safe frame changes nothing the popup shows; a flagged one is listed.
     if (frame && (result.verdict === "safe" || result.verdict === "core")) return;
     updateTab(tabId, {[slot]: {...result, ...where, at}});
-    setBadge(tabId, result.verdict);
+    setBadge(tabId, result.verdict !== "safe" ? result.verdict : result.opinion ? "suspicious" : result.verdict);
     // Attach the explanation only if this decision is still the one shown
     // (a newer check of the same tab may have replaced it meanwhile).
     explainLater(explainTask, explainInput, result, image, details => {
@@ -631,10 +638,13 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
     const remembered = fingerprint && !context.textChanged && !caughtSomething &&
       await rememberedVerdict(pageKey, fingerprint, sketch).catch(() => null);
     if (remembered) {
-      const result = {verdict: remembered.verdict, summary: remembered.summary, reasons: remembered.reasons,
+      // Verdicts remembered before facts decided (no factChecked) go through the facts now.
+      const result = factDecision({verdict: remembered.verdict, summary: remembered.summary, reasons: remembered.reasons,
         investigation: remembered.investigation,
+        ...(remembered.factChecked ? {factChecked: true, opinion: remembered.opinion,
+             modelSummary: remembered.modelSummary, modelReasons: remembered.modelReasons} : {}),
         source: remembered.source + " \u00b7 remembered from " + new Date(remembered.at).toLocaleTimeString(),
-        decidedBy: "memory"};
+        decidedBy: "memory"}, signals, context);
       record(result);
       return result;
     }
@@ -652,15 +662,17 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
     if (!server.error && shouldInvestigate(server, signals, context)) {
       if (current() && !frame) updateTab(tabId, {page: {...tabs.get(tabId)?.page, verdict: "checking", ...where, investigating: true}});
       const closerLook = async first => {
-        const facts = await investigate(signals, context.url || signals.page.origin, context.scriptUrls || [])
-          .catch(error => ({failed: error.message}));
+        const [facts, brand] = await Promise.all([
+          investigate(signals, context.url || signals.page.origin, context.scriptUrls || [])
+            .catch(error => ({failed: error.message})),
+          context.asksForSecrets && !frame ? serverBrand(input, image, lane).catch(() => null) : null]);
         explainTask = tasks.investigate;
         explainInput = {signals, investigation: facts};
         const second = await attempt("investigation verdict",
           () => serverDecide(tasks.investigate, explainInput, image, lane));
         const settled = settleInvestigation(first, second, facts);
-        log("investigated", signals.page.origin, "->", settled.verdict, JSON.stringify(facts).slice(0, 300));
-        return settled;
+        log("investigated", signals.page.origin, "->", settled.verdict, "| brand:", brand, JSON.stringify(facts).slice(0, 300));
+        return factDecision({...settled, facts, brand}, signals, context);
       };
       if (server.verdict === "safe" && !frame) {
         // The first look found nothing wrong: answer now, so the user can start
@@ -681,7 +693,7 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
         }).catch(error => log("investigation failed:", error))
           .finally(() => { if (investigations.get(tabId) === later) investigations.delete(tabId); });
         investigations.set(tabId, later);
-        return {...server, investigating: true};
+        return {...factDecision(server, signals, context), investigating: true};
       }
       browser.tabs.sendMessage(tabId, {type: "status", text: "Taking a closer look at this site\u2026",
         detail: "Checking how old the site is, its home page, and where its forms send data."},
@@ -689,24 +701,24 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
       server = await closerLook(server);
     }
     if (!server.error) {
+      server = factDecision(server, signals, context);
       record(server);
       if (fingerprint) remember({...server, secrets: context.asksForSecrets});
       return server;
     }
-    // The server works but couldn't answer for this page: the page's doing.
-    const fallback = await failedBecauseOfPage(server)
-      ? {verdict: "suspicious", checkFailed: true, source: "Safety rule", decidedBy: "rules",
-         summary: "This page could not be checked although your model server is working. Pages can cause " +
-           "this on purpose, so it is treated as suspicious.",
-         reasons: ["Checking this page failed: " + server.error.slice(0, 160)], failure: server.cause || "unknown"}
-      : {...rulesAssess(signals), summary: "The model server could not be reached: " + server.error,
-         failure: server.cause || "unknown"};
+    // A failed check is not evidence (the server may be busy, loading a model, or
+    // the page may have caused it on purpose): core protection's checks apply, as
+    // with no model, and the popup says the model could not check this page.
+    const fallback = coreWithFacts({...coreAssess(), noModel: false, checkFailed: true, failure: server.cause || "unknown",
+      source: "Core protection (your model could not check this page)",
+      summary: "Your model could not check this page (" + String(server.error).slice(0, 120) + "). " +
+        "Core protection's checks still apply."}, signals);
     record(fallback);
     return fallback;
   }
 
   // No model set up: pages are not rated (core protection; see coreAssess).
-  const core = coreAssess();
+  const core = coreWithFacts(coreAssess(), signals);
   record(core);
   return core;
 }
@@ -846,15 +858,13 @@ async function gateAction(tabId, action, signals, url, frameId = 0) {
   if (llmEnabled()) {
     const server = await attempt("model server", () => serverDecide(tasks.gate, request, image, {tab: tabId, urgent: true}));
     if (!server.error) result = server;
-    else if (await failedBecauseOfPage(server)) {
-      result = {decision: "block", checkFailed: true, source: "Safety rule", decidedBy: "rules",
-        summary: "Blocked: this could not be checked although your model server is working. Pages can cause " +
-          "this on purpose, so it is not allowed.", failure: server.cause || "unknown"};
-    } else failure = server.cause || "unknown";
+    else failure = server.cause || "unknown";
   }
-  // No model set up: core protection's rules. A chosen model that could not be
-  // reached: the old rules, so the person is told it could not be checked.
-  if (!result) result = llmEnabled() ? {...rulesGate(request), ...(failure ? {failure} : {})} : coreGate(request);
+  // No model set up, or the model could not answer: core protection's checks.
+  // A failed check is not evidence either way.
+  if (!result) result = {...coreGate(request), ...(failure ? {failure, checkFailed: true} : {})};
+
+  if (result.decidedBy === "server") result = factGate(result, request, pageVerdict);
 
   // Safety net: a known-bad signature always blocks, whatever a model said.
   const signature = request.action.file?.signatureMatch;
@@ -867,7 +877,7 @@ async function gateAction(tabId, action, signals, url, frameId = 0) {
   updateTab(tabId, {action: {...result, kind: action.kind,
     target: request.action.file?.name || request.action.form?.actionOrigin ||
       (action.kind === "clipboard" ? request.action.command.slice(0, 60) : undefined), at}});
-  if (!result.summary) {
+  if (!result.summary || result.opinion) {
     explainLater(tasks.gate, request, result, image, details => {
       const current = tabs.get(tabId)?.action;
       if (current?.at === at) updateTab(tabId, {action: {...current, ...details}});

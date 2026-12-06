@@ -13,9 +13,16 @@ function section(title, verdict, item) {
   const label = verdict === "core" ? "core protection on (no model set up)" : verdict;
   box.append(line(title + ": " + label, "font-weight:600;color:" + (colors[verdict] || "inherit")));
   if (item.summary) box.append(line(item.summary));
-  else if (verdict === "safe" || verdict === "allow") box.append(line("No problems found."));
+  else if (verdict === "safe" || verdict === "allow") box.append(line(item.opinion ? "Nothing confirmed." : "No problems found."));
   else if (verdict !== "checking" && verdict !== "core") box.append(line("Getting the model's explanation\u2026", "opacity:.7;font-style:italic"));
   for (const reason of item.reasons || []) box.append(line("\u2022 " + reason, "font-size:13px"));
+  if (item.opinion && item.opinion !== verdict) {
+    box.append(line("Your model's view: " + item.opinion +
+      (verdict === "safe" || verdict === "allow" ? " (not enforced: nothing confirms it)" : ""),
+      "font-size:13px;font-weight:600;margin-top:6px;color:" + (colors[item.opinion] || "inherit")));
+    if (item.modelSummary) box.append(line(item.modelSummary, "font-size:13px"));
+    for (const reason of item.modelReasons || []) box.append(line("\u2022 " + reason, "font-size:13px"));
+  }
   if (item.overridden) box.append(line(item.overridden, "font-size:13px;color:#b42318"));
   if (item.investigating) box.append(line("Investigating this site\u2026", "font-size:13px;opacity:.7;font-style:italic"));
   if (item.investigation?.length) {

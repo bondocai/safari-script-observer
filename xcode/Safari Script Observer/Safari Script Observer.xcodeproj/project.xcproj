@@ -69,6 +69,7 @@
             { "path": "../../../extension/manifest.json", "target-membership": [ "Safari Script Observer Extension/resources" ] },
             { "path": "../../../extension/signatures.js", "target-membership": [ "Safari Script Observer Extension/resources" ] },
             { "path": "../../../extension/models.js", "target-membership": [ "Safari Script Observer Extension/resources" ] },
+            { "path": "../../../extension/brands.js", "target-membership": [ "Safari Script Observer Extension/resources" ] },
             { "path": "../../../extension/investigate.js", "target-membership": [ "Safari Script Observer Extension/resources" ] },
             { "path": "../../../extension/archive.js", "target-membership": [ "Safari Script Observer Extension/resources" ] },
             { "path": "../../../extension/stats.js", "target-membership": [ "Safari Script Observer Extension/resources" ] },

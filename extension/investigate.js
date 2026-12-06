@@ -258,12 +258,14 @@ function describeInvestigation(facts) {
 // Investigate when the model is unsure, or when a never-visited site asks for a
 // password or payment details.
 function shouldInvestigate(first, signals, context) {
-  if (!settings.investigate || first.verdict === "malicious") return false;
-  return first.verdict === "suspicious" || (context.asksForSecrets && !(signals.identity?.previousVisits > 0));
+  // A first look of "malicious" is investigated too: a one-word answer must not
+  // block a long-established site on its own (it named no evidence).
+  if (!settings.investigate) return false;
+  return first.verdict === "malicious" || first.verdict === "suspicious" || (context.asksForSecrets && !(signals.identity?.previousVisits > 0));
 }
 
-// The investigation may raise a verdict freely. It may lower "suspicious" to
-// "safe" only on hard evidence: a domain over a year old, not on the OpenPhish
+// The investigation may raise a verdict freely. It may lower "suspicious" or
+// "malicious" only on hard evidence: a domain over a year old, not on the OpenPhish
 // list, with no data-theft services in its scripts.
 function settleInvestigation(first, second, facts) {
   const lines = facts.failed ? ["Investigation failed: " + facts.failed] : describeInvestigation(facts);
@@ -277,4 +279,141 @@ function settleInvestigation(first, second, facts) {
   }
   return {...second, investigation: lines, firstVerdict: first.verdict,
           source: second.source + " \u00b7 after investigation (first: " + first.verdict + ")"};
+}
+
+// ---- Facts decide; the model's opinion alone never blocks or interrupts ------------
+// Blocks need hard evidence; an interruption at the moment of harm needs a
+// checkable risk on a page that asks for secrets; the model's opinion alone only
+// shows on the toolbar badge and in the popup. Any model, or none, then gives the
+// same few, explainable interruptions.
+
+// The page claims to be `brand`: is it on that brand's own site? Code checks the
+// claim against the domain, its age and its home page.
+function brandMismatch(brand, facts) {
+  const token = String(brand || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (token.length < 3 || !facts?.domain) return null;
+  const domain = String(facts.domain || "");
+  const label = domain.split(".")[0].replace(/[^a-z0-9]/g, "");
+  const age = facts.domainAgeDays;
+  const old = typeof age === "number" && age > 365;
+  const title = String(facts.homePage?.title || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!facts.sharedHostingPlatform) {
+    if (label === token) return null;
+    if (old && (label.includes(token) || (label.length >= 4 && token.startsWith(label)) || title.includes(token))) return null;
+  }
+  const where = facts.sharedHostingPlatform
+    ? "a user site on " + facts.sharedHostingPlatform + ", where anyone can make a page"
+    : domain + (typeof age === "number" ? " (registered " + age + " days ago)" : "");
+  return "This page presents itself as " + brand + ", but it is on " + where + ", not " + brand + "'s own site.";
+}
+
+// Facts an expert checks first, needing no model and no network: a sign-in page
+// whose title names a listed brand (brands.js) on a site that brand doesn't own,
+// and a page that relays a device sign-in code (see inspector.js).
+function expertFacts(signals) {
+  const found = [];
+  let host = "";
+  try { host = new URL(signals.page?.origin).hostname; } catch {}
+  const hasPassword = (signals.forms || []).some(f => f.hasPassword) ||
+    (signals.secretFields || []).some(f => f.type === "password");
+  const brand = hasPassword ? listedBrandIn(signals.page?.title) : null;
+  if (brand && host && !brandOwns(brand, host)) {
+    found.push({kind: "brand", text: "This sign-in page calls itself " + brand.brand + ", but it is on " + host +
+      ", which is not one of " + brand.brand + "'s sites (" + brand.domains.slice(0, 3).join(", ") + ")."});
+  }
+  if (signals.deviceCodePrompt) {
+    const provider = {microsoft: "Microsoft", github: "GitHub", google: "Google", aws: "AWS"}[deviceLoginProvider(signals.deviceCodePrompt)] || "a sign-in provider";
+    found.push({kind: "deviceCode", text: "This page tells you to enter a code at " + signals.deviceCodePrompt +
+      ". If the code came from this page, entering it signs whoever made this page in to your " + provider +
+      " account. Only enter a code shown by a TV, console or app you are setting up yourself."});
+  }
+  return found;
+}
+
+// No model, or the model could not answer: the expert facts still apply.
+function coreWithFacts(base, signals) {
+  const found = expertFacts(signals);
+  if (!found.length) return base;
+  return {...base, verdict: "suspicious", factChecked: true, summary: found[0].text,
+          reasons: found.slice(1).map(f => f.text), source: base.source + " \u00b7 confirmed by facts"};
+}
+
+function factDecision(result, signals, context) {
+  if (!["server", "memory"].includes(result.decidedBy) || result.factChecked) return result;
+  const f = result.facts || {};
+  const hard = [], risk = [];
+  if (/^this/.test(f.openPhish || "")) hard.push("This " + (f.openPhish === "this exact page" ? "page" : "site") +
+    " is on the OpenPhish list of reported phishing.");
+  if (f.dataTheftServicesInPageScripts?.length) hard.push("Its scripts contact " +
+    f.dataTheftServicesInPageScripts.join(", ") + ", services phishing kits use to receive stolen data.");
+  if (signals.secretSends?.length) hard.push("Its scripts tried to send what you typed to another site.");
+  // Established: over a year old on its own domain. When the registration lookup
+  // failed, a certificate history over a year old stands in (it only ever spares
+  // the site a model-only banner; it never clears a fact).
+  const yearOld = n => typeof n === "number" && n > 365;
+  const established = !f.sharedHostingPlatform && (yearOld(f.domainAgeDays) ||
+    (typeof f.domainAgeDays !== "number" && yearOld(f.certificateAgeDays)));
+  const looked = typeof f.domain === "string";
+  if (context.asksForSecrets) {
+    if (typeof f.domainAgeDays === "number" && f.domainAgeDays < 30) {
+      risk.push("This site was registered " + f.domainAgeDays + " days ago and asks for your password or payment details.");
+    }
+    for (const d of f.formDestinations || []) {
+      if (typeof d.domainAgeDays === "number" && d.domainAgeDays < 30) {
+        risk.push("Its form sends what you type to " + new URL(d.site).hostname + ", registered " + d.domainAgeDays + " days ago.");
+      }
+    }
+    // An established site (over a year old, its own domain) is never interrupted on
+    // a judgment call; a brand claim there is often a contracted vendor's portal.
+    const mismatch = established ? null : brandMismatch(result.brand, f);
+    if (mismatch) risk.push(mismatch);
+  }
+  const expert = expertFacts(signals);
+  for (const fact of expert) {
+    // Two facts agree: a brand's sign-in page on a site registered weeks ago.
+    if (fact.kind === "brand" && typeof f.domainAgeDays === "number" && f.domainAgeDays < 30) {
+      hard.push(fact.text + " The site was registered " + f.domainAgeDays + " days ago.");
+    } else risk.push(fact.text);
+  }
+  // Middle setting: on a new or unknown-age site, the model's concern alone may
+  // warn (banner; secret fields wait for the user) but never block.
+  let modelOnly = false;
+  // Never looked (closer look off): no facts, so the opinion stays on the badge.
+  if (looked && !hard.length && !risk.length && !established && (result.verdict === "malicious" || result.verdict === "suspicious")) {
+    risk.push((typeof f.domainAgeDays === "number" && !f.sharedHostingPlatform
+      ? "Your model has concerns about this page, and this site is under a year old (registered " + f.domainAgeDays + " days ago)."
+      : "Your model has concerns about this page, and this site's age can't be confirmed.") +
+      (result.summary ? " " + result.summary : ""));
+    modelOnly = true;
+  }
+  const opinion = result.verdict;
+  const verdict = hard.length ? "malicious" : risk.length ? "suspicious" : "safe";
+  const evidence = [...hard, ...risk];
+  const {facts, ...rest} = result;
+  return {...rest, verdict, factChecked: true,
+    ...(opinion !== verdict ? {opinion} : {}),
+    ...(evidence.length ? {summary: evidence[0], reasons: evidence.slice(1, 3)} : {}),
+    source: result.source + (modelOnly ? " \u00b7 warned: your model's concern, on a site under a year old or of unknown age"
+      : evidence.length ? " \u00b7 confirmed by facts"
+      : opinion !== "safe" ? " \u00b7 not enforced: nothing confirms your model's concern" : "")};
+}
+
+// A held action: hard evidence (core protection's checks) blocks; the model's
+// "block" interrupts only at a download or a copied command, or on a page whose
+// facts are already suspicious; otherwise it is noted, not enforced.
+function factGate(result, request, pageVerdict) {
+  const core = coreGate(request);
+  if (core.decision === "block") return {...core, opinion: result.decision};
+  if (result.decision !== "block") return result;
+  if (core.decision === "warn") return {...core, opinion: "block"};
+  const kind = request.action.kind;
+  const wary = pageVerdict?.verdict === "suspicious" || pageVerdict?.verdict === "malicious";
+  const summary = kind === "download"
+    ? "Your model has concerns about this file (open the extension for its reasons). Only save it if you expected it from this site."
+    : kind === "clipboard"
+    ? "Your model has concerns about this command (open the extension for its reasons). Only use it if you came here to install something yourself."
+    : (pageVerdict?.summary || "This page looks suspicious.") + " Only send this if you are sure this is the real site.";
+  if (wary || kind === "download" || kind === "clipboard") return {...result, decision: "warn", opinion: "block", summary};
+  return {...result, decision: "allow", opinion: "block",
+          source: result.source + " \u00b7 not enforced: nothing confirms your model's concern"};
 }

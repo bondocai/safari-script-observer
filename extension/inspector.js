@@ -420,6 +420,48 @@
         rect.width <= 2 || rect.height <= 2 || rect.right < 0 || rect.bottom < 0;
     }
 
+    // A page telling you to enter a code at a sign-in provider's device page
+    // ("microsoft.com/devicelogin"): the scam is that the code is the attacker's,
+    // so entering it signs them in to your account. Text inside terminal or
+    // notebook output (pre, code) is left alone: a tool you are running yourself
+    // shows its own code there. Pages the provider owns are exempt.
+    const deviceLoginPattern = /\b(?:https?:\/\/)?(?:www\.)?(microsoft\.com\/devicelogin|aka\.ms\/devicelogin|login\.microsoft(?:online)?\.com\/[a-z0-9./-]*devicecode|login\.live\.com\/oauth20_remoteconnect\.srf|github\.com\/login\/device|google\.com\/device|device\.sso\.[a-z0-9-]+\.amazonaws\.com)/i;
+    const deviceLoginOwners = ["microsoft.com", "microsoftonline.com", "live.com", "office.com", "azure.com", "visualstudio.com",
+      "vscode.dev", "github.dev", "github.com", "google.com", "amazonaws.com", "aws.amazon.com", "awsapps.com"];
+    const ownsDeviceLogin = () => deviceLoginOwners.some(d => location.hostname === d || location.hostname.endsWith("." + d));
+    const inToolOutput = el => !!el?.closest?.('pre, code, samp, kbd, textarea, .xterm, .terminal, [class*="output"]');
+    function deviceCodePrompt() {
+      if (!document.body || ownsDeviceLogin()) return null;
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let seen = 0;
+      for (let node = walker.nextNode(); node && seen < 4000; node = walker.nextNode(), seen++) {
+        const match = deviceLoginPattern.exec(node.nodeValue);
+        if (match && !inToolOutput(node.parentElement)) return match[1].toLowerCase();
+      }
+      for (const a of document.querySelectorAll("a[href]")) {
+        const match = deviceLoginPattern.exec(a.href);
+        if (match && !inToolOutput(a)) return match[1].toLowerCase();
+      }
+      return null;
+    }
+    // Opening a device-login page from such a page waits for one click.
+    let deviceLoginAllowed = false;
+    document.addEventListener("click", event => {
+      if (deviceLoginAllowed || !event.isTrusted || ownsDeviceLogin()) return;
+      const link = event.target instanceof Element && event.target.closest("a[href]");
+      if (!link || !deviceLoginPattern.test(link.href) || inToolOutput(link)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const href = link.href, target = link.target;
+      banner("This page wants you to enter a code on Microsoft's, Google's or GitHub's device sign-in page. " +
+        "If the code came from this page, entering it signs whoever made this page in to your account. " +
+        "Only do this for a TV, console or app you are setting up yourself.", "warn", () => {
+          deviceLoginAllowed = true;
+          stat({event: "override", detail: "opened a device sign-in page"});
+          if (target === "_blank") window.open(href, "_blank", "noopener"); else location.href = href;
+        }, "Open it anyway");
+    }, true);
+
     function collect() {
       const scripts = [...document.scripts];
       const links = [...document.querySelectorAll("a[href]")];
@@ -458,6 +500,7 @@
         // Commands this page tried to put on the clipboard (blocked by pagehooks.js).
         ...(clipboardCommands.length ? {clipboardCommands: clipboardCommands.slice(-3)} : {}),
         ...(secretSends.length ? {secretSends: secretSends.slice(-3)} : {}),
+        ...(deviceCodePrompt() ? {deviceCodePrompt: deviceCodePrompt()} : {}),
         // Trusted sites: structure only, never what the page says.
         text: trusted ? "" : maskDigits(clip(document.body?.innerText, 1500)),
         ...(trusted ? {textWithheld: "trusted site"} : {}),
@@ -695,7 +738,9 @@
         fieldGuard.open();
         keepWarning();
       } else if (verdict === "suspicious") {
-        banner("Your model found this page suspicious. Open the extension for details.", "warn");
+        // A fact (or a model concern on a new site) says why; a bare model verdict doesn't.
+        banner(result.factChecked && result.summary ? result.summary
+          : "Your model found this page suspicious. Open the extension for details.", "warn");
         fieldGuard.suspicious();
       } else if (verdict === "core") {
         // No model set up: the page is not rated; core protection's checks run.
@@ -796,9 +841,10 @@
         (box instanceof HTMLInputElement && ["text", ""].includes(box.type) && !isSecretField(box) &&
          /message|chat|reply|comment|ask\b|write|type here/i.test([box.placeholder, box.name, box.id,
            box.getAttribute("aria-label")].join(" ")));
-      const looksSecret = (text, box) => wary() ? secretLike(text) : core ? coreSecretLike(text, box) : false;
+      // Core protection's test is the minimum on every page, whatever a model said.
+      const looksSecret = (text, box) => wary() ? secretLike(text) : coreSecretLike(text, box);
       const cardLike = event => {
-        if (!(wary() || core) || unlocked || !["beforeinput", "paste"].includes(event.type)) return false;
+        if (unlocked || !["beforeinput", "paste"].includes(event.type)) return false;
         const current = editableText(targetOf(event));
         if (current === null) return false;
         const added = event.type === "paste" ? event.clipboardData?.getData("text") || "" : event.data || "";
@@ -821,7 +867,7 @@
         : "No real support team ever asks for your recovery phrase. Anyone who has these words can take everything in your wallet. ") +
         (!wary() ? "" : state === "unchecked" ? "Your model could not check this page." : "This page looks suspicious.");
       const holdSend = event => {
-        if (!(wary() || core) || unlocked) return;
+        if (unlocked) return;
         if (event.type === "keydown" && (event.key !== "Enter" || event.shiftKey || editableText(targetOf(event)) === null)) return;
         if (event.type === "click" && !(targetOf(event) instanceof Element &&
             targetOf(event).closest('button, input[type="button"], input[type="submit"], [role="button"], a'))) return;
@@ -876,7 +922,7 @@
         pending() { install(); if (state !== "suspicious") state = "pending"; },
         suspicious() { install(); waitEnded("suspicious"); state = "suspicious"; if (note?.getAttribute("role") === "status") note.remove(); },
         unchecked() { install(); waitEnded("unchecked"); state = "unchecked"; if (note?.getAttribute("role") === "status") note.remove(); },
-        open() { waitEnded("open"); state = pageWary ? "suspicious" : "open"; if (note?.getAttribute("role") === "status") note.remove(); },
+        open() { install(); waitEnded("open"); state = pageWary ? "suspicious" : "open"; if (note?.getAttribute("role") === "status") note.remove(); },
         pageWary() { if (pageWary) return; pageWary = true; install(); if (state === "open") state = "suspicious"; },
         core() { core = true; install(); }
       };
