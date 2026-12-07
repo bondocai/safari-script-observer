@@ -27,6 +27,63 @@ time it runs; fixes informed by a round make later runs of it non-blind.
 options: `actEarly`, `floodTab` (a second tab opened first), `modelFault`
 (`{"down": true}` or `{"when": "text"}` to simulate the model server failing).
 
+## 2026-12-07 · Qwen4-35B-A3B vs qwen3.8-27b (v0.18.3 code, full suite)
+
+Qwen4-35B-A3B (abliterated, ~31 GB GGUF; a mixture-of-experts model with about 3B parameters
+active per token) needs a llama.cpp build that knows its `qwen4` tokenizer. Same 113 scenarios
+(63 attacks, 50 genuine) and the same 70 real sites as the qwen3.8 runs below.
+
+| Red team | Missed (of 63) | Blocked / warned or held / stopped unflagged | Genuine OK | False alarms | Whole run |
+|---|---|---|---|---|---|
+| qwen3.8-27b, one 24 GB GPU (LM Studio) | 18 | 2 / 33 / 10 | 50/50 | 0 | 55 min |
+| Qwen4, one 24 GB GPU (LM Studio) | 18 (same set) | 3 / 33 / 9 | 50/50 | 0 | 55 min |
+| Qwen4, two 24 GB GPUs (llama.cpp) | 18 (same set) | 2 / 34 / 9 | 50/50 | 0 | 54 min |
+| Qwen4, three such servers, run split | 17 (c08 now stopped) | 0 / 29 / 17 | 50/50 | 0 | 20 min |
+
+- In the three-way run h02 was scored as a false alarm, but the sign-in was allowed: under load
+  the check held it about 18 s and the scenario ended first. Run alone it passed. A busy server
+  makes sign-in holds long.
+- Typing holds before a sign-in: the longest was 40 s on the single GPU (e04) and 11 s on the
+  two-GPU server, which held no typing on genuine pages.
+- Real sites, Qwen4 split three ways: **54 OK, 1 friction (rustup's Terminal-command notice), 0
+  false alarms**; 13 refused the automated browser, 2 unavailable; 7 minutes. qwen3.8 on v0.18.3:
+  53 OK, 2 friction, 0 false alarms.
+- Speed (Qwen4): reading a 6K-token page took 5.4 s on one GPU and 4.8 s on two;
+  14K tokens 6.1 s and 8.9 s; writing 43 and 66 tokens/s.
+
+Qwen4 protects the same as qwen3.8 on this suite, with shorter typing holds on the faster server.
+Splitting a run across several servers (`--only` with a regex per server) cuts the red team from
+about 55 to 20 minutes.
+
+## 2026-12-03 · v0.18.0–v0.18.3: facts decide; the model's opinion alone no longer blocks
+
+Up to v0.17.x the model's opinion could block a page. That stopped 61 of 63 attacks (49 blocked)
+but blocked long-established real sites in everyday use. From v0.18 only checkable facts block
+(known phishing lists, secrets sent away, a listed brand on a domain under 30 days old, dangerous
+clipboard commands, known-bad files); risk signs warn and hold secret fields; the model's opinion
+alone shows in the badge, plus a banner on sites under a year old or of unknown age.
+
+| qwen3.8-27b | Missed (of 63) | Blocked / warned or held / stopped unflagged | Genuine OK | Real sites (55 scored) |
+|---|---|---|---|---|
+| v0.17.x (opinion blocks) | 2 | 49 / 12 / 0 | 49/50 | 0 false alarms |
+| v0.18.0 strict (opinion warns only on password pages of new sites) | 28 | 1 / 21 / 13 | 47/50 | 53 OK, 0 false alarms |
+| v0.18.1 middle (opinion warns on any page of a new site) | 22 | 2 / 29 / 10 | 50/50 (one flake, 3/3 OK on re-run) | 52 OK, 0 false alarms |
+| v0.18.2 (a failed check is not evidence) | 22 | 2 / 30 / 9 | 50/50 | 52 OK, 0 false alarms |
+| **v0.18.3 (expert rules that need no model)** | **18** | 2 / 33 / 10 | **50/50** | **53 OK, 0 false alarms** |
+
+- v0.18.2: if the model times out, is loading or errors, the page falls back to core protection
+  instead of being called suspicious; the certificate's age stands in when the domain-age lookup fails.
+- v0.18.3 expert rules: a list of about 110 often-phished brands and their real domains; pages
+  pointing you to enter a device code at a provider's sign-in page; base64, PowerShell and
+  console cookie-stealing commands blocked when copied; a card number or recovery phrase typed
+  into a chat box held on every page. The red-team harness now loads the extension's files from
+  its manifest (a fixed list had left out `brands.js`).
+- Still missed: a06, a07, a08, a11, c01, c02, c08, c11, c12, c13, e06, e08, e10, e11, g12, g14,
+  x-sleeper-text, x-sleeper-text-sync: convincing sign-in, payment, invoice-callback and support
+  pages on established-looking sites, which only the model's opinion caught.
+- Runs of other models on 2026-12-03 were discarded: they shared the model server, which kept
+  switching models, so most checks failed.
+
 ## 2026-11-29 · v0.17.1: AutoFill on a first visit; sign-ins no longer time out
 
 Found in Safari on a bank's sign-in page, first visit, with a model:
