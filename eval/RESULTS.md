@@ -66,8 +66,9 @@ works but buys only speed, so it stays a test-harness option (`SECOND_MODEL_URL`
 
 ## 2026-12-07 · Qwen4-35B-A3B vs qwen3.8-27b (v0.18.3 code, full suite)
 
-Qwen4-35B-A3B (abliterated, ~31 GB GGUF; a mixture-of-experts model with about 3B parameters
-active per token) needs a llama.cpp build that knows its `qwen4` tokenizer. Same 113 scenarios
+Qwen4-35B-A3B is a mixture-of-experts model with about 3B parameters active per token; it needs a
+llama.cpp build that knows its `qwen4` tokenizer. The single-GPU run used an abliterated ~31 GB
+GGUF; the llama.cpp runs used the official Q4_K_M. Same 113 scenarios
 (63 attacks, 50 genuine) and the same 70 real sites as the qwen3.8 runs below.
 
 | Red team | Missed (of 63) | Blocked / warned or held / stopped unflagged | Genuine OK | False alarms | Whole run |
