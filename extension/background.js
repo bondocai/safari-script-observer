@@ -535,14 +535,28 @@ async function assessFrame(tabId, signals, fpSource, context, topUrl) {
   const top = tabs.get(tabId)?.page;
   const embeddedIn = {site: topOrigin, verdict: top?.origin === topOrigin ? top.verdict : "unknown",
                       timesVisitedBefore: Math.max(0, (await visitsTo(topOrigin)) - 1)};
-  const result = await assessPage(tabId, {...signals, embeddedIn}, false, fpSource, context);
-  if (result.verdict !== "malicious") return result;
-  const outcome = await afterVerdict(tabId, topUrl, result);
-  if (!outcome.allowedByUser) {
-    browser.tabs.sendMessage(tabId, {type: "frame-verdict", result: {...outcome, frameUrl: context.url}}, {frameId: 0})
-      .catch(error => log("frame block relay failed:", error?.message || error));
+  // A malicious frame blocks the whole page: the top frame is told.
+  const blockPage = async result => {
+    const outcome = await afterVerdict(tabId, topUrl, result);
+    if (!outcome.allowedByUser) {
+      browser.tabs.sendMessage(tabId, {type: "frame-verdict", result: {...outcome, frameUrl: context.url}}, {frameId: 0})
+        .catch(error => log("frame block relay failed:", error?.message || error));
+    }
+    return outcome;
+  };
+  const checking = assessPage(tabId, {...signals, embeddedIn}, false, fpSource, context);
+  // As for a page (firstLookMs): a slow model must not keep a card or password
+  // frame covered. Core protection applies meanwhile; a malicious verdict that
+  // comes later still blocks the page.
+  const result = await atMost(checking, firstLookMs);
+  if (result === tooSlow) {
+    log("model still checking a frame after", firstLookMs, "ms:", signals.page.origin, "- core protection meanwhile");
+    checking.then(late => late.verdict === "malicious" && blockPage(late)).catch(error => log("late frame check failed:", error));
+    return coreWithFacts({...coreAssess(), noModel: false, stillChecking: true,
+      source: "Core protection (your model is still checking this frame)",
+      summary: "Your model is still checking this frame. Core protection's checks apply meanwhile."}, signals);
   }
-  return outcome;
+  return result.verdict === "malicious" ? blockPage(result) : result;
 }
 
 const cameFrom = new Map();
@@ -551,6 +565,9 @@ async function visitsTo(origin) {
   const {seen = {}} = await browser.storage.local.get("seen");
   return seen[origin]?.count || 0;
 }
+
+// How long a page's own check may take before the page hears back (see assessPage).
+const firstLookMs = 5000;
 
 // Investigations still running in the background after a first "safe" verdict, by tab.
 const investigations = new Map();
@@ -657,64 +674,110 @@ async function assessPage(tabId, signals, newPage, fpSource, context = {}) {
       return {needScreenshot: true};
     }
 
-    let server = await attempt("model server",
-      () => serverDecide(tasks.assess, input, image, {...lane, replaces: "assess:" + (context.frameId || 0)}));
-    if (!server.error && shouldInvestigate(server, signals, context)) {
-      if (current() && !frame) updateTab(tabId, {page: {...tabs.get(tabId)?.page, verdict: "checking", ...where, investigating: true}});
-      const closerLook = async first => {
-        const [facts, brand] = await Promise.all([
-          investigate(signals, context.url || signals.page.origin, context.scriptUrls || [])
-            .catch(error => ({failed: error.message})),
-          context.asksForSecrets && !frame ? serverBrand(input, image, lane).catch(() => null) : null]);
-        explainTask = tasks.investigate;
-        explainInput = {signals, investigation: facts};
-        const second = await attempt("investigation verdict",
-          () => serverDecide(tasks.investigate, explainInput, image, lane));
-        const settled = settleInvestigation(first, second, facts);
-        log("investigated", signals.page.origin, "->", settled.verdict, "| brand:", brand, JSON.stringify(facts).slice(0, 300));
-        return factDecision({...settled, facts, brand}, signals, context);
-      };
-      if (server.verdict === "safe" && !frame) {
-        // The first look found nothing wrong: answer now, so the user can start
-        // typing, and finish the closer look in the background. Submits on this
-        // tab wait for it (gateAction), and a raised verdict is sent to the page.
-        const later = closerLook(server).then(async settled => {
-          if (!current()) return;
-          record(settled);
-          if (settled.verdict !== "safe") {
-            statsEvent({host: hostOf(context.url || signals.page.origin), event: "page flagged",
-                                   outcome: settled.verdict, detail: "after a closer look"});
-          }
-          if (fingerprint) remember({...settled, secrets: context.asksForSecrets});
-          if (settled.verdict !== "safe") {
-            const result = await afterVerdict(tabId, context.url || signals.page.origin, settled);
-            browser.tabs.sendMessage(tabId, {type: "verdict", result}, {frameId: 0}).catch(() => {});
-          }
-        }).catch(error => log("investigation failed:", error))
-          .finally(() => { if (investigations.get(tabId) === later) investigations.delete(tabId); });
-        investigations.set(tabId, later);
-        return {...factDecision(server, signals, context), investigating: true};
+    // A password or payment page on a site never visited before always gets a closer
+    // look. Its lookups (domain age, where forms send, OpenPhish) start now, beside
+    // the model's first look, so facts such as "registered 3 days ago" don't wait
+    // for a slow or busy model.
+    const earlyFacts = !frame && settings.investigate && context.asksForSecrets && !(signals.identity?.previousVisits > 0)
+      ? investigate(signals, context.url || signals.page.origin, context.scriptUrls || []).catch(error => ({failed: error.message}))
+      : null;
+
+    // The model's check, with a closer look when called for. The page's own check
+    // gets at most firstLookMs before the page hears back: a slow or busy model
+    // server must not keep password fields locked (the page gets core protection's
+    // answer meanwhile, and the model's answer is sent to it when it comes).
+    const modelCheck = async () => {
+      let server = await attempt("model server",
+        () => serverDecide(tasks.assess, input, image, {...lane, replaces: "assess:" + (context.frameId || 0)}));
+      if (!server.error && shouldInvestigate(server, signals, context)) {
+        if (current() && !frame) updateTab(tabId, {page: {...tabs.get(tabId)?.page, verdict: "checking", ...where, investigating: true}});
+        const closerLook = async first => {
+          const [facts, brand] = await Promise.all([
+            earlyFacts || investigate(signals, context.url || signals.page.origin, context.scriptUrls || [])
+              .catch(error => ({failed: error.message})),
+            context.asksForSecrets && !frame ? serverBrand(input, image, lane).catch(() => null) : null]);
+          explainTask = tasks.investigate;
+          explainInput = {signals, investigation: facts};
+          const second = await attempt("investigation verdict",
+            () => serverDecide(tasks.investigate, explainInput, image, lane, settings.closerLookReasoning !== false));
+          const settled = settleInvestigation(first, second, facts);
+          log("investigated", signals.page.origin, "->", settled.verdict, "| brand:", brand, JSON.stringify(facts).slice(0, 300));
+          return factDecision({...settled, facts, brand}, signals, context);
+        };
+        if (server.verdict === "safe" && !frame) {
+          // The first look found nothing wrong: answer now, so the user can start
+          // typing, and finish the closer look in the background. Submits on this
+          // tab wait for it (gateAction), and a raised verdict is sent to the page.
+          const later = closerLook(server).then(async settled => {
+            if (!current()) return;
+            record(settled);
+            if (settled.verdict !== "safe") {
+              statsEvent({host: hostOf(context.url || signals.page.origin), event: "page flagged",
+                                     outcome: settled.verdict, detail: "after a closer look"});
+            }
+            if (fingerprint) remember({...settled, secrets: context.asksForSecrets});
+            if (settled.verdict !== "safe") {
+              const result = await afterVerdict(tabId, context.url || signals.page.origin, settled);
+              browser.tabs.sendMessage(tabId, {type: "verdict", result}, {frameId: 0}).catch(() => {});
+            }
+          }).catch(error => log("investigation failed:", error))
+            .finally(() => { if (investigations.get(tabId) === later) investigations.delete(tabId); });
+          investigations.set(tabId, later);
+          return {...factDecision(server, signals, context), investigating: true};
+        }
+        browser.tabs.sendMessage(tabId, {type: "status", text: "Taking a closer look at this site\u2026",
+          detail: "Checking how old the site is, its home page, and where its forms send data."},
+          {frameId: context.frameId || 0}).catch(() => {});
+        server = await closerLook(server);
       }
-      browser.tabs.sendMessage(tabId, {type: "status", text: "Taking a closer look at this site\u2026",
-        detail: "Checking how old the site is, its home page, and where its forms send data."},
-        {frameId: context.frameId || 0}).catch(() => {});
-      server = await closerLook(server);
+      if (!server.error) {
+        server = factDecision(server, signals, context);
+        record(server);
+        if (fingerprint) remember({...server, secrets: context.asksForSecrets});
+        return server;
+      }
+      // A failed check is not evidence (the server may be busy, loading a model, or
+      // the page may have caused it on purpose): core protection's checks apply, as
+      // with no model, and the popup says the model could not check this page.
+      const fallback = coreWithFacts({...coreAssess(), noModel: false, checkFailed: true, failure: server.cause || "unknown",
+        source: "Core protection (your model could not check this page)",
+        summary: "Your model could not check this page (" + String(server.error).slice(0, 120) + "). " +
+          "Core protection's checks still apply."}, signals);
+      record(fallback);
+      return fallback;
+    };
+    const checking = modelCheck();
+    if (frame) return checking;
+    const first = await atMost(checking, firstLookMs);
+    if (first !== tooSlow) return first;
+    log("model still checking after", firstLookMs, "ms:", signals.page.origin, "- core protection meanwhile");
+    // The site's facts, if their lookups are done, decide meanwhile: a flag from them
+    // holds the page's secret fields and counts at submit (gateAction), as it would
+    // with the model's answer.
+    const facts = earlyFacts && await atMost(earlyFacts, 1000);
+    const byFacts = facts && facts !== tooSlow && !facts.failed && factDecision({verdict: "safe", decidedBy: "facts", facts,
+      source: "Core protection (your model is still checking this page)"}, signals, context);
+    if (byFacts && byFacts.verdict !== "safe") {
+      log("facts decide meanwhile:", signals.page.origin, "->", byFacts.verdict);
+      record(byFacts);
+      checking.then(async late => {
+        if (current() && late.verdict === "malicious" && byFacts.verdict !== "malicious") {
+          const result = await afterVerdict(tabId, context.url || signals.page.origin, late);
+          browser.tabs.sendMessage(tabId, {type: "verdict", result}, {frameId: 0}).catch(() => {});
+        }
+      }).catch(error => log("late check failed:", error));
+      return byFacts;
     }
-    if (!server.error) {
-      server = factDecision(server, signals, context);
-      record(server);
-      if (fingerprint) remember({...server, secrets: context.asksForSecrets});
-      return server;
-    }
-    // A failed check is not evidence (the server may be busy, loading a model, or
-    // the page may have caused it on purpose): core protection's checks apply, as
-    // with no model, and the popup says the model could not check this page.
-    const fallback = coreWithFacts({...coreAssess(), noModel: false, checkFailed: true, failure: server.cause || "unknown",
-      source: "Core protection (your model could not check this page)",
-      summary: "Your model could not check this page (" + String(server.error).slice(0, 120) + "). " +
-        "Core protection's checks still apply."}, signals);
-    record(fallback);
-    return fallback;
+    checking.then(async late => {
+      // A flag (by the model or by facts) is sent to the page; a safe page, or a
+      // check that failed, changes nothing for it (core protection already applies).
+      if (!current() || ["safe", "core"].includes(late.verdict) || late.checkFailed) return;
+      const result = await afterVerdict(tabId, context.url || signals.page.origin, late);
+      browser.tabs.sendMessage(tabId, {type: "verdict", result}, {frameId: 0}).catch(() => {});
+    }).catch(error => log("late check failed:", error));
+    return {...coreWithFacts({...coreAssess(), noModel: false, stillChecking: true,
+      source: "Core protection (your model is still checking this page)",
+      summary: "Your model is still checking this page. Core protection's checks apply meanwhile."}, signals)};
   }
 
   // No model set up: pages are not rated (core protection; see coreAssess).
@@ -816,17 +879,22 @@ async function describeBuiltFile(file) {
           signatureMatch: size !== null && size === bytes.length ? await matchSignature(bytes) : null};
 }
 
+// How long a held action (a form send, a download, a copied command) waits: for the
+// page's own check, then for the model's answer about the action itself.
+const gatePageWaitMs = 4000, gateModelMs = 6000;
+
 async function gateAction(tabId, action, signals, url, frameId = 0) {
   await settingsReady;
   // The page's own check still running with no earlier verdict (a first visit; a
   // screenshot or a closer look can take several seconds): decide with its
   // verdict, not without one. Re-checks of a page already judged don't make
-  // actions wait. Bounded so the user is never left waiting for long.
-  const deadline = Date.now() + 15000;
+  // actions wait. Bounded so the user is never left waiting for long: the page's
+  // check gets up to gatePageWaitMs, the action's own check up to gateModelMs.
+  const deadline = Date.now() + gatePageWaitMs;
   while (tabs.get(tabId)?.page?.verdict === "checking" && !tabs.get(tabId)?.page?.settled && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  // A closer look at the site still running: waited for within the same 15 s, not longer
+  // A closer look at the site still running: waited for within the same time, not longer
   // (a first visit's sign-in once waited past the page script's own time limit).
   await Promise.race([investigations.get(tabId), new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - Date.now())))]);
   // For a form inside a frame, the frame's own verdict (if it was flagged) counts.
@@ -856,8 +924,12 @@ async function gateAction(tabId, action, signals, url, frameId = 0) {
   const image = action.kind === "submit" && url ? screenshotFor(tabId, url, screenshotLifetimeMs) : null;
   let result = null, failure = null;
   if (llmEnabled()) {
-    const server = await attempt("model server", () => serverDecide(tasks.gate, request, image, {tab: tabId, urgent: true}));
-    if (!server.error) result = server;
+    // A model that can't answer in time is treated like one that failed: core
+    // protection decides (the late answer is dropped, and a call still queued is skipped).
+    const server = await atMost(attempt("model server", () => serverDecide(tasks.gate, request, image,
+      {tab: tabId, urgent: true, deadline: Date.now() + gateModelMs})), gateModelMs);
+    if (server === tooSlow) failure = "timeout";
+    else if (!server.error) result = server;
     else failure = server.cause || "unknown";
   }
   // No model set up, or the model could not answer: core protection's checks.
@@ -865,6 +937,16 @@ async function gateAction(tabId, action, signals, url, frameId = 0) {
   if (!result) result = {...coreGate(request), ...(failure ? {failure, checkFailed: true} : {})};
 
   if (result.decidedBy === "server") result = factGate(result, request, pageVerdict);
+
+  // A password or card sent from a page already judged suspicious (its warning may
+  // have come after the fields unlocked; see firstLookMs), or a file saved from one,
+  // never goes through silently, whatever the answer about the action itself.
+  const secretForm = action.kind === "submit" && (request.action.form?.hasPassword || request.action.form?.asksForPayment);
+  if ((secretForm || action.kind === "download") && pageVerdict?.verdict === "suspicious" && result.decision === "allow") {
+    result = {...result, decision: "warn", opinion: result.decision,
+              summary: (pageVerdict.summary || "This page looks suspicious.") + (action.kind === "download"
+                ? " Only save this file if you expected it from this site." : " Only send this if you are sure this is the real site.")};
+  }
 
   // Safety net: a known-bad signature always blocks, whatever a model said.
   const signature = request.action.file?.signatureMatch;

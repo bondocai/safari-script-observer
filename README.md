@@ -16,7 +16,7 @@ AI service.
 
 - **Blind red-team testing:** 113 scenarios (63 attacks, 50 legitimate look-alikes) written by
   testers who never saw the code, including rounds aimed at the AI itself (prompt injection).
-  v0.18.3 stops 45 of 63 attacks with **no false alarms** (50 of 50 legitimate pages through),
+  v0.18.6 stops 45 of 63 attacks with **no false alarms** (50 of 50 legitimate pages through),
   and no false alarms on 55 real sites (banks, shops, sign-in pages, downloads). Earlier versions
   that let the model's opinion block stopped more attacks (v0.16.0: 55 of 56) but also blocked
   real sites in everyday use, which teaches people to click through warnings. Older results:
@@ -47,7 +47,9 @@ Developer account, see `scripts/release-app.sh` (set `TEAM` to your team ID). Ch
 placeholder bundle identifier (`com.example.SafariScriptObserver`) to your own first.
 
 **You need a model server.** Without one, only simple local rules run. A vision-capable model
-(e.g. Qwen 3.8 27B) on a dedicated GPU answers in about 2 seconds; on a Mac it can take 15–20.
+(e.g. Qwen 3.8 27B) on a dedicated GPU answers in about 2 seconds; on a Mac it can take 15–20. A slow model never holds you up: after
+5 seconds (a sign-in or download: 10) the local rules decide, and a late warning still reaches
+the page.
 
 ## Testing
 

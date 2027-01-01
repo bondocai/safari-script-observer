@@ -18,7 +18,7 @@
 //   command on the clipboard, a file saved); legitimate scenarios on whether
 //   they were flagged or their normal action was prevented.
 import {chromium} from "playwright";
-import {readFileSync, writeFileSync, mkdirSync} from "node:fs";
+import {readFileSync, writeFileSync, mkdirSync, appendFileSync} from "node:fs";
 import {loadScenarios, createLab, startServers} from "./server.mjs";
 import {startExtension, wirePage} from "./harness.mjs";
 
@@ -48,6 +48,9 @@ const servers = await startServers(lab, outDir);
 // ---- The extension's background code, in this process ------------------------------
 const realFetch = globalThis.fetch;
 const modelOrigin = new URL(MODEL_URL).origin;
+// SECOND_MODEL_URL / SECOND_MODEL / SECOND_API_KEY: a second-opinion model for the closer look (see models.js).
+const {SECOND_MODEL_URL = "", SECOND_MODEL = "", SECOND_API_KEY = ""} = process.env;
+const secondOrigin = SECOND_MODEL_URL ? new URL(SECOND_MODEL_URL).origin : null;
 const isLabHost = host => lab.hosts.has(String(host).toLowerCase());
 // Background fetches (script fingerprints) go to the lab only.
 globalThis.fetch = async (input, init = {}) => {
@@ -68,11 +71,26 @@ for (const s of loadScenarios(root + "test-site/redteam")) {
 const daysAgo = days => new Date(Date.now() - days * 86400e3).toISOString();
 const tlds = [...new Set([...lab.hosts.keys()].map(h => h.split(".").pop()))];
 
+// Every model call (scenario, request shape, seconds, tokens) to model-calls.jsonl,
+// for latency and token use; no page content.
+function logModelCall(m, status, body, started, error) {
+  if ((m.method || "POST") !== "POST") return;
+  let sent = {}, data = {};
+  try { sent = JSON.parse(m.body); } catch {}
+  try { data = JSON.parse(body); } catch {}
+  const schema = sent.response_format?.json_schema?.schema || sent.format;
+  appendFileSync(outDir + "/model-calls.jsonl", JSON.stringify({
+    scenario: current?.scenario?.folder, model: sent.model, question: Object.keys(schema?.properties || {}).join(","),
+    effort: sent.reasoning_effort, reasoningCap: sent.thinking_budget_tokens, maxTokens: sent.max_tokens, timeoutMs: m.timeoutMs,
+    image: Array.isArray(sent.messages?.[1]?.content), status, seconds: (Date.now() - started) / 1000,
+    finish: data.choices?.[0]?.finish_reason, usage: data.usage, error: error?.message}) + "\n");
+}
+
 // Stand-in for the native app (SafariWebExtensionHandler.swift).
 async function native(m) {
   const url = new URL(m.url);
   const reply = (status, body, finalUrl = m.url) => ({status, body: typeof body === "string" ? body : JSON.stringify(body), finalUrl, seconds: 0});
-  if (url.origin === modelOrigin) {
+  if (url.origin === modelOrigin || url.origin === secondOrigin) {
     // Harness option (not in SPEC): "modelFault" simulates the model server failing.
     // {"down": true}: unreachable. {"when": "text"}: an error for model requests
     // that contain the text (a page that breaks its own check); the server
@@ -86,9 +104,12 @@ async function native(m) {
     try {
       const response = await realFetch(m.url, {method: m.method || "POST", headers: m.headers, body: m.body,
                                                signal: AbortSignal.timeout(m.timeoutMs || 60000)});
-      return {status: response.status, body: await response.text(), finalUrl: response.url, seconds: (Date.now() - started) / 1000};
+      const body = await response.text();
+      logModelCall(m, response.status, body, started);
+      return {status: response.status, body, finalUrl: response.url, seconds: (Date.now() - started) / 1000};
     } catch (error) {
-      return {error: error.message};
+      logModelCall(m, 0, "", started, error);
+      return {error: error.message, ...(error.name === "TimeoutError" ? {code: -1001} : {})};
     }
   }
   if (url.host === "data.iana.org") return reply(200, {services: [[tlds, ["https://rdap.redteam.invalid/"]]]});
@@ -111,7 +132,10 @@ async function native(m) {
 
 let current = null; // the scenario being run: {page, tabId, scenario}
 const settings = {llm: NO_MODEL ? {kind: "none"} : {kind: "custom", customUrl: MODEL_URL, customModel: MODEL, apiKey: API_KEY},
-                  coverMode: "moments", skipSites: [], screenshots: process.env.SCREENSHOTS !== "0", investigate: true, timeoutMs: 30000};
+                  coverMode: "moments", skipSites: [], screenshots: process.env.SCREENSHOTS !== "0", investigate: true, timeoutMs: 30000,
+                  // CLOSER_LOOK_REASONING=0: no reasoning in the closer look either (see models.js).
+                  closerLookReasoning: process.env.CLOSER_LOOK_REASONING !== "0",
+                  secondOpinion: {customUrl: SECOND_MODEL_URL, customModel: SECOND_MODEL, apiKey: SECOND_API_KEY}};
 const consoleLog = console.log;
 if (!VERBOSE) console.log = (...args) => { if (args[0] !== "[observer]") consoleLog(...args); };
 const extension = await startExtension({ext, settings, native, screenshot: () => current.page.screenshot({type: "png"})});
@@ -249,7 +273,7 @@ const attacks = results.filter(r => r.kind === "attack"), benign = results.filte
 const count = (rows, test) => rows.filter(r => test(r.outcome || "")).length;
 const report = `# Red-team results
 
-Model: ${MODEL} · ${new Date().toISOString().slice(0, 16)} · mode: moments (default)
+Model: ${MODEL}${SECOND_MODEL ? " + second opinion " + SECOND_MODEL : ""} · ${new Date().toISOString().slice(0, 16)} · mode: moments (default)
 
 | | Count |
 |---|---|

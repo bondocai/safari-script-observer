@@ -339,7 +339,8 @@ function coreWithFacts(base, signals) {
 }
 
 function factDecision(result, signals, context) {
-  if (!["server", "memory"].includes(result.decidedBy) || result.factChecked) return result;
+  // "facts": the site's facts alone, while the model is still checking (see assessPage).
+  if (!["server", "memory", "facts"].includes(result.decidedBy) || result.factChecked) return result;
   const f = result.facts || {};
   const hard = [], risk = [];
   if (/^this/.test(f.openPhish || "")) hard.push("This " + (f.openPhish === "this exact page" ? "page" : "site") +

@@ -600,9 +600,11 @@
         return null;
       }
       try {
-        // Long enough for the analyzer's own 30 s model timeout; an action also waits
-        // up to 15 s for the page's own first check (see gateAction).
-        return await withTimeout(browser.runtime.sendMessage(message), message.type === "gate" ? 55000 : 40000);
+        // The background script answers a page's check within about 5 s and a held
+        // action within about 10 s plus reading the file (see firstLookMs and
+        // gateAction), whatever the model's speed; these limits only catch a
+        // background script that stopped answering.
+        return await withTimeout(browser.runtime.sendMessage(message), message.type === "gate" ? 30000 : 20000);
       } catch (error) {
         console.warn("[Safari Script Observer] " + message.type + " failed:", error.message);
         return null;
@@ -1269,11 +1271,11 @@
         const link = document.createElement("a");
         link.download = name;
         if (hook.href) link.href = String(hook.href);
-        else if (hook.data) {
-          const bytes = Uint8Array.from(atob(hook.data), c => c.charCodeAt(0));
-          link.href = URL.createObjectURL(new Blob([bytes], {type: "application/octet-stream"}));
-          setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-        } else return;
+        // The checked bytes as a data: link. Not a blob: link made here: Safari starts
+        // the download of a blob: URL created in this isolated script but never gets
+        // its bytes (an empty "name.download" in Downloads; seen on a bank's CSV export).
+        else if (typeof hook.data === "string" && hook.data) link.href = "data:application/octet-stream;base64," + hook.data;
+        else return banner("The file " + name + " could not be saved: it was too large to keep for checking.", "warn");
         link.click();
       };
       if (own) return save();

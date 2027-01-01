@@ -27,6 +27,43 @@ time it runs; fixes informed by a round make later runs of it non-blind.
 options: `actEarly`, `floodTab` (a second tab opened first), `modelFault`
 (`{"down": true}` or `{"when": "text"}` to simulate the model server failing).
 
+## 2026-12-31 · v0.18.6: time caps, reasoning off; Mistral dropped; Cisco Foundation-Sec as a second opinion
+
+v0.18.6 caps how long a model may hold you up: a page's first look gets 5 s (core protection and
+facts decide meanwhile; a late flag still reaches the page), a held sign-in or download gets 4 s
+of page check plus 6 s of model, and queued checks nobody is waiting for are skipped. Reasoning
+models are asked to answer without reasoning (`thinking_budget_tokens: 0` on llama.cpp), learned
+per model with no settings change. A password or card submit, or any download, on a page judged
+suspicious now warns.
+
+Full suite (63 attacks, 50 genuine), Qwen4-35B-A3B (official Q4_K_M) on two 24 GB GPUs (llama.cpp):
+
+| Red team | Missed (of 63) | Blocked / warned or held / stopped unflagged | Genuine OK | False alarms | Model calls p50 / max |
+|---|---|---|---|---|---|
+| No model (core protection only) | 36 | | 50/50 | 0 | |
+| Mistral 5 Nano, reasoning off, caps | 35 | | 44/50 | 6 | verdict p50 10 s |
+| Qwen4, v0.18.3 (2026-12-07, for comparison) | 18 | 2 / 34 / 9 | 50/50 | 0 | |
+| **Qwen4, v0.18.6** | **18 (same set)** | 2 / 35 / 8 | **50/50** | **0** | 2.3 s / 8.9 s |
+| Qwen4 + Cisco Foundation-Sec-8B for closer looks | 18 (same set) | 2 / 33 / 10 | 50/50 | 0 | Qwen 2.2 s, Cisco 0.5 s / 4.0 s |
+
+- The caps cost no protection: the same 18 attacks are missed as on v0.18.3 (a06, a07, a08, a11,
+  c01, c02, c08, c11, c12, c13, e06, e08, e10, e11, g12, g14, x-sleeper-text, x-sleeper-text-sync).
+  The longest typing hold was 3 s (a10, x-rewrite-login: attacks); on genuine pages, 2 s once
+  (d02). On 2026-12-07 the two-GPU server held typing up to 11 s.
+- Mistral 5 Nano was slow even with reasoning off (reading pages at ~200 tokens/s) and, under the
+  caps, scored about the same as no model at all. Dropped.
+- Cisco Foundation-Sec-8B-Reasoning alone, on a 32-scenario subset (19 attacks only a model
+  catches, 13 genuine): 17/19 stopped (missed c08, e09), but **4 false alarms** (d11 and
+  x-blob-export ×3: it warns on ordinary downloads). Qwen4 on the same subset: 17/19, 0 false
+  alarms. Cisco is text-only (some 500s on screenshots).
+- As a second opinion (Cisco answers the closer look, Qwen4 everything else) it is 4× faster on
+  those calls but changes no outcome. Its misses differ from Qwen4's on the subset, but in the full
+  suite the facts rules already decide the cases where they differ.
+
+The time caps fix the 40 s sign-in holds without losing protection. The second-opinion setting
+works but buys only speed, so it stays a test-harness option (`SECOND_MODEL_URL`,
+`SECOND_MODEL`, `SECOND_API_KEY`) with no Options screen.
+
 ## 2026-12-07 · Qwen4-35B-A3B vs qwen3.8-27b (v0.18.3 code, full suite)
 
 Qwen4-35B-A3B (abliterated, ~31 GB GGUF; a mixture-of-experts model with about 3B parameters

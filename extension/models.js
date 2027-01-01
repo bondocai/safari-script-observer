@@ -27,6 +27,14 @@ const defaultSettings = {
   // where forms send data, and the OpenPhish list. Sends the domain name to
   // public registries.
   investigate: true,
+  // The closer look at a site the first look flagged may use reasoning, for a model
+  // whose server reasons anyway (see callServer's `careful`). Not in Settings; the
+  // evaluations turn it off to measure what it adds.
+  closerLookReasoning: true,
+  // An optional second model (any OpenAI-compatible server) for the closer look at
+  // a site the first look flagged: a second opinion from a different model, in the
+  // background. Empty: the closer look uses the main model.
+  secondOpinion: {customUrl: "", customModel: "", apiKey: ""},
   timeoutMs: 30000
 };
 
@@ -34,7 +42,8 @@ let settings = structuredClone(defaultSettings);
 
 async function loadSettings() {
   const stored = (await browser.storage.local.get("settings")).settings || {};
-  settings = {...defaultSettings, ...stored, llm: {...defaultSettings.llm, ...stored.llm}};
+  settings = {...defaultSettings, ...stored, llm: {...defaultSettings.llm, ...stored.llm},
+              secondOpinion: {...defaultSettings.secondOpinion, ...stored.secondOpinion}};
   if (settings.coverMode !== "all") settings.coverMode = "moments"; // the old "risky" mode included
   return settings;
 }
@@ -66,8 +75,15 @@ function llmEnabled() {
   return (llm.kind === "ollama" && llm.ollamaModel) || (llm.kind === "custom" && llm.customUrl && llm.customModel);
 }
 
-function llmLabel() {
-  return settings.llm.kind === "ollama" ? "Ollama " + settings.llm.ollamaModel : settings.llm.customModel;
+function llmLabel(llm = settings.llm) {
+  return llm.kind === "ollama" ? "Ollama " + llm.ollamaModel : llm.customModel;
+}
+
+// The second-opinion model as a model setting, or null when none is set.
+function secondLlm() {
+  const second = settings.secondOpinion || {};
+  return second.customUrl && second.customModel
+    ? {kind: "custom", customUrl: second.customUrl, customModel: second.customModel, apiKey: second.apiKey || ""} : null;
 }
 
 // ---- Tasks -------------------------------------------------------------------
@@ -277,9 +293,9 @@ function modelError(message, cause) {
   return new Error(message, {cause});
 }
 
-function chatUrl() {
-  if (settings.llm.kind === "ollama") return settings.llm.ollamaUrl.replace(/\/+$/, "") + "/api/chat";
-  const base = settings.llm.customUrl.replace(/\/+$/, "");
+function chatUrl(llm = settings.llm) {
+  if (llm.kind === "ollama") return llm.ollamaUrl.replace(/\/+$/, "") + "/api/chat";
+  const base = llm.customUrl.replace(/\/+$/, "");
   if (base.endsWith("/chat/completions")) return base;
   return base.endsWith("/v1") ? base + "/chat/completions" : base + "/v1/chat/completions";
 }
@@ -287,18 +303,63 @@ function chatUrl() {
 // Models found not to accept images (by server address and model), so their
 // requests leave the screenshot out instead of failing.
 const textOnlyModels = new Set();
-const modelKey = () => settings.llm.kind === "ollama"
-  ? "ollama|" + settings.llm.ollamaUrl + "|" + settings.llm.ollamaModel
-  : "custom|" + settings.llm.customUrl + "|" + settings.llm.customModel;
+const modelKey = (llm = settings.llm) => llm.kind === "ollama"
+  ? "ollama|" + llm.ollamaUrl + "|" + llm.ollamaModel
+  : "custom|" + llm.customUrl + "|" + llm.customModel;
 // A server's refusal of the image itself (not of the request): text-only model.
 const refusesImages = reply => reply.status >= 400 && reply.status !== 401 && reply.status !== 403 &&
   /image|vision|multimodal|mmproj|modalit/i.test(String(reply.body || "").slice(0, 2000));
 
+// Models whose server reasons although asked not to (by server address and model).
+// Most servers honor reasoning_effort "none"; some ignore it (llama.cpp running a
+// model with reasoning on: the model reasons first, and a short answer limit runs
+// out before the answer) or refuse it ("supported levels: low, high, max").
+// Found on the first failed call and kept across restarts; every other model is
+// asked exactly as before. A profile is {effort, cap}:
+//   effort: what is sent as reasoning_effort ("none", or the lowest level the server accepts);
+//   cap true: also thinking_budget_tokens 0 (llama.cpp's per-request reasoning limit), which
+//     switches reasoning off: a quick answer, as with any other model;
+//   cap false: that limit didn't help either, so the model gets room (and time) to reason.
+const reasoningRoom = {extraTokens: 2048, minTimeoutMs: 120000};
+const reasoningModels = new Map();
+const reasoningModelsReady = browser.storage.local.get("reasoningProfiles")
+  .then(stored => {
+    for (const [key, profile] of Object.entries(stored.reasoningProfiles || {})) {
+      if (profile && typeof profile.effort === "string") reasoningModels.set(key, {effort: profile.effort, cap: profile.cap !== false});
+    }
+  })
+  .catch(() => {});
+function rememberReasoningModel(profile, llm = settings.llm) {
+  reasoningModels.set(modelKey(llm), profile);
+  browser.storage.local.set({reasoningProfiles: Object.fromEntries(reasoningModels)}).catch(() => {});
+}
+// The lowest reasoning level a server says it accepts, when it refused "none"
+// (llama.cpp: 'reasoning_effort "none" is not supported ..., supported levels: low, high, max').
+function refusedNoReasoning(reply) {
+  if (reply.status !== 400) return null;
+  const text = String(reply.body || "").slice(0, 2000);
+  if (!/reasoning_effort/i.test(text) || !/none/i.test(text)) return null;
+  const levels = (text.match(/supported levels?:\s*([a-z ,]+)/i)?.[1] || "").split(/[\s,]+/).filter(Boolean);
+  return ["minimal", "low"].find(level => levels.includes(level)) || "low";
+}
+// A server that rejects the reasoning limit itself (an unknown request field).
+const refusedCap = reply => reply.status === 400 &&
+  /thinking_budget|unrecognized|unknown (field|parameter|argument)|extra (fields|inputs)/i.test(String(reply.body || "").slice(0, 2000));
+// A reply cut off at the length limit with no answer, where the model spent the
+// budget on reasoning it was asked not to do.
+const reasonedPastBudget = data => data.choices?.[0]?.finish_reason === "length" &&
+  !String(data.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+
 // `image` is an optional JPEG data URL (a screenshot of the page). With a model
 // that doesn't accept images, the request is sent without it (sentImage: false).
-async function callServer(system, input, schema, maxTokens, image) {
-  if (image && textOnlyModels.has(modelKey())) image = null;
-  const ollama = settings.llm.kind === "ollama";
+// `llm` (optional): which model setting to use (the main one, or the second opinion).
+// `careful` (optional): a call nobody waits for (the background closer look at a
+// site the first look flagged). A model found to reason anyway may reason there,
+// at its lowest level, with room and time for it; for every other model nothing changes.
+async function callServer(system, input, schema, maxTokens, image, careful = false, llm = settings.llm) {
+  await reasoningModelsReady;
+  if (image && textOnlyModels.has(modelKey(llm))) image = null;
+  const ollama = llm.kind === "ollama";
   const text = JSON.stringify(input) + (image ? "\n\nA screenshot of the visible page is attached." : "");
   const user = !image ? {role: "user", content: text}
     : ollama ? {role: "user", content: text, images: [image.replace(/^data:[^,]+,/, "")]}
@@ -307,30 +368,61 @@ async function callServer(system, input, schema, maxTokens, image) {
     {role: "system", content: system + " " + injectionGuard + " Reply with JSON only."},
     user
   ];
+  const profile = !ollama ? reasoningModels.get(modelKey(llm)) : null;
+  // Reasoning allowed: a careful call to a model that reasons anyway, or a model whose
+  // reasoning the limit could not switch off.
+  const reasoning = profile && (careful || !profile.cap);
+  const effort = !profile ? "none" : reasoning && profile.effort === "none" ? "low" : profile.effort;
   const body = ollama
-    ? {model: settings.llm.ollamaModel, messages, stream: false, think: false, format: schema,
+    ? {model: llm.ollamaModel, messages, stream: false, think: false, format: schema,
        options: {num_predict: maxTokens, temperature: 0}}
     // reasoning_effort "none": reasoning ("thinking") models answer straight away
     // instead of spending the token budget, and seconds, on reasoning first.
-    : {model: settings.llm.customModel, messages, stream: false, temperature: 0, max_tokens: maxTokens,
-       reasoning_effort: "none",
+    : {model: llm.customModel, messages, stream: false, temperature: 0,
+       max_tokens: reasoning ? maxTokens + reasoningRoom.extraTokens : maxTokens,
+       reasoning_effort: effort,
+       ...(profile && !reasoning ? {thinking_budget_tokens: 0} : {}),
        response_format: {type: "json_schema", json_schema: {name: "result", strict: true, schema}}};
   const headers = {"Content-Type": "application/json"};
-  if (!ollama && settings.llm.apiKey) headers.Authorization = "Bearer " + settings.llm.apiKey;
+  if (!ollama && llm.apiKey) headers.Authorization = "Bearer " + llm.apiKey;
+  const timeoutMs = reasoning ? Math.max(settings.timeoutMs, reasoningRoom.minTimeoutMs) : settings.timeoutMs;
+  const again = () => callServer(system, input, schema, maxTokens, image, careful, llm);
 
-  const reply = await native({type: "http", url: chatUrl(), headers, body: JSON.stringify(body),
-                              timeoutMs: settings.timeoutMs});
-  if (reply?.error) throw modelError(networkProblem(reply, chatUrl()), Number(reply.code) === -1001 ? "timeout" : "network");
+  const reply = await native({type: "http", url: chatUrl(llm), headers, body: JSON.stringify(body), timeoutMs});
+  if (reply?.error) throw modelError(networkProblem(reply, chatUrl(llm)), Number(reply.code) === -1001 ? "timeout" : "network");
   if (reply.status !== 200 && image && refusesImages(reply)) {
-    textOnlyModels.add(modelKey());
-    return callServer(system, input, schema, maxTokens, null);
+    textOnlyModels.add(modelKey(llm));
+    return callServer(system, input, schema, maxTokens, null, careful, llm);
+  }
+  if (!ollama && !profile) {
+    const level = refusedNoReasoning(reply);
+    if (level) {
+      rememberReasoningModel({effort: level, cap: true}, llm);
+      return again();
+    }
+  }
+  if (profile?.cap && !reasoning && refusedCap(reply)) {
+    rememberReasoningModel({effort: profile.effort, cap: false}, llm);
+    return again();
   }
   if (reply.status !== 200) {
-    throw modelError(statusProblem(reply, chatUrl()), [401, 403, 404].includes(reply.status) ? "setup" : "status");
+    throw modelError(statusProblem(reply, chatUrl(llm)), [401, 403, 404].includes(reply.status) ? "setup" : "status");
   }
   let data;
-  try { data = parseServerJson(reply.body, chatUrl()); } catch (error) { throw modelError(error.message, "setup"); }
+  try { data = parseServerJson(reply.body, chatUrl(llm)); } catch (error) { throw modelError(error.message, "setup"); }
   serverAnswered();
+  // Reasoned past its budget although asked not to: ask once more with reasoning
+  // switched off by the limit, and if even that is ignored, with room to reason.
+  if (!ollama && !reasoning && reasonedPastBudget(data)) {
+    if (!profile) {
+      rememberReasoningModel({effort: "none", cap: true}, llm);
+      return again();
+    }
+    if (profile.cap) {
+      rememberReasoningModel({effort: profile.effort, cap: false}, llm);
+      return again();
+    }
+  }
   const content = (ollama ? data.message?.content : data.choices?.[0]?.message?.content) || "";
   if (!content.trim()) throw modelError("The model returned no answer" +
     (data.choices?.[0]?.finish_reason === "length" ? " (it used its whole reply length on reasoning)" : ""), "answer");
@@ -344,14 +436,25 @@ async function callServer(system, input, schema, maxTokens, image) {
 }
 
 // `lane` (optional): which tab the call is for, so calls take turns (see inTurn).
-async function serverDecide(task, input, image, lane) {
-  const {output, seconds: s, sentImage} = await inTurn(lane, () => callServer(task.system, input, {
+// `careful`: see callServer. If the server rejects the reasoning level, the call is
+// made as an ordinary one.
+async function serverDecide(task, input, image, lane, careful = false) {
+  const schema = {
     type: "object", additionalProperties: false, required: [task.key],
     properties: {[task.key]: {type: "string", enum: task.values}}
-  }, 30, image));
+  };
+  // A careful call (the closer look) goes to the second-opinion model when one is set;
+  // if that server can't be reached or isn't set up right, the main model answers.
+  const second = careful ? secondLlm() : null;
+  const main = () => callServer(task.system, input, schema, 30, image, careful)
+    .catch(error => careful && error.cause === "status" ? callServer(task.system, input, schema, 30, image) : Promise.reject(error));
+  let used = settings.llm;
+  const {output, seconds: s, sentImage} = await inTurn(lane, () => !second ? main()
+    : callServer(task.system, input, schema, 30, image, false, second).then(answer => { used = second; return answer; },
+        error => ["network", "setup", "timeout"].includes(error.cause) ? main() : Promise.reject(error)));
   if (!task.values.includes(output?.[task.key])) throw modelError("Unexpected model output", "answer");
   return {[task.key]: output[task.key], decidedBy: "server", withScreenshot: sentImage,
-          source: llmLabel() + " \u00b7 " + seconds(s) + (sentImage ? " \u00b7 with screenshot" : "")};
+          source: llmLabel(used) + " \u00b7 " + seconds(s) + (sentImage ? " \u00b7 with screenshot" : "")};
 }
 
 // A narrow, checkable question: which brand the page presents itself as. Code,
@@ -418,6 +521,10 @@ async function listServerModels(llm) {
 // settings) run straight away.
 const turns = {running: 0, parallel: 2, queues: new Map(), order: []};
 
+// At most `ms` for `promise`: after that, the value tooSlow (the promise itself goes on).
+const tooSlow = Symbol("too slow");
+const atMost = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(tooSlow), Math.max(0, ms)))]);
+
 function inTurn(lane, run) {
   if (!lane) return run();
   return new Promise((resolve, reject) => {
@@ -431,9 +538,10 @@ function inTurn(lane, run) {
     const waiting = lane.replaces && queue.find(job => job.replaces === lane.replaces);
     if (waiting) {
       waiting.run = run;
+      waiting.deadline = lane.deadline;
       waiting.callers.push({resolve, reject});
     } else {
-      const job = {run, replaces: lane.replaces, urgent: !!lane.urgent, callers: [{resolve, reject}]};
+      const job = {run, replaces: lane.replaces, urgent: !!lane.urgent, deadline: lane.deadline, callers: [{resolve, reject}]};
       const firstOrdinary = job.urgent ? queue.findIndex(j => !j.urgent) : -1;
       if (firstOrdinary === -1) queue.push(job); else queue.splice(firstOrdinary, 0, job);
     }
@@ -449,6 +557,12 @@ function nextTurn() {
     const queue = turns.queues.get(key);
     const job = queue.shift();
     if (queue.length) turns.order.push(key); else turns.queues.delete(key);
+    // Nobody waits for this answer any more (its caller's time ran out while it
+    // queued): skip it, so it doesn't hold up the calls behind it.
+    if (job.deadline && Date.now() > job.deadline) {
+      job.callers.forEach(caller => caller.reject(modelError("No time left for this check", "timeout")));
+      continue;
+    }
     turns.running++;
     Promise.resolve().then(job.run).then(
       value => job.callers.forEach(caller => caller.resolve(value)),
